@@ -1,0 +1,1 @@
+Wireless debugging tile and widget, a companion to the Connect Android Mac app
