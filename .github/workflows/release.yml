@@ -1,0 +1,28 @@
+# Releases the Android phone app (android/) only. Tag a commit android-vX.Y.Z,
+# matching versionName in android/app/build.gradle.kts with a higher
+# versionCode, to publish a signed APK as a GitHub release. The Mac app's v*
+# tags never trigger this workflow, and Android releases are not marked
+# "latest", so the Mac app stays the repo's latest release. Run it by hand on a
+# branch for a dry run. The shared workflow lives in StoneHub/fdroid.
+name: Release Android app
+
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+  # Dry run (build, sign, check; no release) whenever the release setup changes.
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: StoneHub/fdroid/.github/workflows/android-release.yml@main
+    with:
+      cert-sha256: c76bf8222264d6730164655cced8289640ac95ba5368b40a4995c6d234391a5c
+      project-dir: android
+      tag-prefix: android-v
+      asset-name: connect-android-companion
+    secrets: inherit

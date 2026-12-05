@@ -1,0 +1,17 @@
+Connect Android is the phone half of the Connect Android Mac app, an on-demand macOS utility that connects a Mac to an Android phone over wireless debugging (ADB). The phone app gives you quick control of wireless debugging and keeps the connection easy to restore.
+
+What it does:
+<ul>
+<li>A Wireless ADB Quick Settings tile and a home-screen widget that turn wireless debugging on or off and show the current port</li>
+<li>Copy the adb connect command for the phone's current address</li>
+<li>Stay connected: Android turns wireless debugging off whenever Wi-Fi drops. With this on, the app turns it back on when Wi-Fi returns and after a restart. It uses a one-shot network callback and a settings content trigger, so nothing runs in between.</li>
+<li>Keep computer approvals from expiring: stops Android from forgetting a paired computer after 7 days of disuse, which otherwise forces a new QR scan</li>
+</ul>
+
+Toggling wireless debugging needs the WRITE_SECURE_SETTINGS permission, which only a computer can grant over adb. The Mac app offers Allow Phone Controls after connecting, or you can run once:
+
+adb shell pm grant com.monroestone.connectandroid android.permission.WRITE_SECURE_SETTINGS
+
+The app only changes wireless debugging and pairing expiry with this permission. Uninstalling the app removes the grant. Requires Android 11 or newer with Developer options turned on.
+
+The Mac app is available from the project's GitHub releases.
