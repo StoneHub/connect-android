@@ -20,11 +20,12 @@ Requires macOS 14 or newer, Android 11 or newer with Wireless debugging enabled,
 
 ## Use
 
-1. Open **Connect Android**.
-2. If a QR code appears, open **Developer options → Wireless debugging → Pair device with QR code** on your phone and scan it.
-3. Wait for the connected device name. Close the app; ADB retains the connection.
+1. Open **Connect Android** to see connected and discovered Android devices (Wi-Fi mDNS and your own online Tailscale Android peers).
+2. Click **Connect** or **Disconnect** on any wireless device, and star (`★`) a device if you want it to auto-connect on launch.
+3. Click **Pair with QR** anytime to pair a new phone via **Developer options → Wireless debugging → Pair device with QR code**.
+4. Close the window when done; ADB retains all active connections.
 
-If macOS requests Local Network access, allow it. Network isolation or blocked multicast can prevent discovery. Details contains a bounded local diagnostic log; pairing passwords are excluded. Choose ADB lets you use an SDK installed elsewhere.
+If macOS requests Local Network access, allow it. Network isolation or blocked multicast can prevent discovery. Details contains a bounded local diagnostic log (pairing passwords are excluded) and **Choose ADB…** to pick an SDK installed elsewhere.
 
 ## Phone app
 
@@ -52,10 +53,11 @@ cd android && ./gradlew installDebug
 
 ## Connection policy
 
-- Verify an existing online device before offering a new pairing session.
-- Before showing a QR code, try the last working address, then the phone's LAN mDNS record, then the phone's Tailscale address. Wireless debugging picks a new port each time, so the Mac finds it with a bounded TCP scan of only your own online Android tailnet devices (never shared devices). Only already-paired phones can verify.
+- List existing ADB devices alongside discovered LAN mDNS records and your own online Android tailnet peers (never shared devices).
+- Never blindly auto-connect to unstarred LAN phones. Only devices you explicitly star (`★`) auto-connect on launch.
+- Connect and disconnect devices independently; connecting over Tailscale uses a bounded TCP scan of your phone's tailnet IP to locate the current wireless debugging port.
 - Preserve existing ADB transports. Refresh the server automatically only when none are listed.
-- Generate fresh local pairing credentials; discover the exact service requested by the QR code.
+- Generate fresh local pairing credentials; discover the exact service requested by the QR code without disturbing existing connections.
 - Pair and connect through separate endpoints, then run a device command before reporting success.
 - Bound discovery and subprocess work; closing the app cancels its work without stopping the ADB server.
 

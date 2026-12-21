@@ -2,48 +2,387 @@ import Foundation
 
 @main struct EngineTests {
     @MainActor static func main() async throws {
-        let oldADBPath = UserDefaults.standard.string(forKey: "selectedADBPath")
-        UserDefaults.standard.removeObject(forKey: PairingEngine.lastEndpointKey)
-        defer {
-            UserDefaults.standard.removeObject(forKey: PairingEngine.lastEndpointKey)
-            if let oldADBPath { UserDefaults.standard.set(oldADBPath, forKey: "selectedADBPath") }
-            else { UserDefaults.standard.removeObject(forKey: "selectedADBPath") }
-        }
-        let rows = PairingEngine.deviceRows("List of devices attached\nphone device product:a\nother unauthorized\nstale offline\nusb no permissions\n")
+        let suiteName = "connect-android-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Transport inventory parsing & metadata extraction.
+        let rows = PairingEngine.deviceRows("""
+        List of devices attached
+        adb-R5CY74DR4DN-zZHLlm._adb-tls-connect._tcp device product:b7suew model:SM_F766U1 device:b7s transport_id:2
+        other unauthorized
+        stale offline
+        usb12345 device usb:1-1 model:Pixel_6a transport_id:3
+        """)
         precondition(rows.count == 4, "Transport inventory must retain unready transports")
-        let services = PairingEngine.parseServices("List of discovered mdns services\nstudio-selected _adb-tls-pairing._tcp. 192.168.1.2:37111\nadb-phone _adb-tls-connect._tcp 192.168.1.2:38222\nother _adb._tcp 192.168.1.3:5555\n")
+        precondition(rows[0].model == "SM F766U1")
+        precondition(rows[3].isUSB && rows[3].model == "Pixel 6a")
+        precondition(PairingEngine.mdnsServiceName(fromSerial: rows[0].serial) == "adb-R5CY74DR4DN-zZHLlm")
+        precondition(PairingEngine.hardwareSerial(fromMdnsName: "adb-R5CY74DR4DN-zZHLlm") == "R5CY74DR4DN")
+        precondition(PairingEngine.hardwareSerial(fromMdnsName: "adb-RFGL7122PBK-kMJolz") == "RFGL7122PBK")
+
+        // 2. Service parsing & port isolation.
+        let services = PairingEngine.parseServices("""
+        List of discovered mdns services
+        studio-selected _adb-tls-pairing._tcp. 192.168.1.2:37111
+        adb-phone _adb-tls-connect._tcp 192.168.1.2:38222
+        other _adb._tcp 192.168.1.3:5555
+        """)
         precondition(services.count == 2)
         precondition(services[0].endpoint != services[1].endpoint, "Pairing and connection ports are distinct")
         precondition(services[0].host == services[1].host)
+
+        // 3. Multi-source deduplication by stable identity (not display name), emulator exclusion, USB+Wi-Fi independence, stale Tailscale IP suppression.
+        let knownFold = PairingEngine.KnownDevice(
+            id: "RFGL7122PBK",
+            displayName: "MONROE's Z Fold8 Ultra",
+            model: "SM-F976U",
+            hardwareSerial: "RFGL7122PBK",
+            mdnsServiceName: "adb-RFGL7122PBK-kMJolz",
+            tailnetIP: "100.118.229.7",
+            tailnetName: "MONROE's Z Fold8 Ultra",
+            lastEndpoint: "192.168.50.46:42673",
+            autoConnect: true,
+            lastConnectedAt: nil
+        )
+        let reconciled = PairingEngine.reconcileDevices(
+            rows: [
+                PairingEngine.DeviceRow(
+                    serial: "adb-RFGL7122PBK-kMJolz._adb-tls-connect._tcp",
+                    state: "device",
+                    model: "SM F976U",
+                    product: nil,
+                    device: nil,
+                    transportID: "1",
+                    isUSB: false
+                ),
+                PairingEngine.DeviceRow(
+                    serial: "emulator-5554",
+                    state: "device",
+                    model: "sdk_gphone64_arm64",
+                    product: nil,
+                    device: nil,
+                    transportID: "2",
+                    isUSB: false
+                )
+            ],
+            services: [
+                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46"),
+                .init(name: "adb-R5CY74DR4DN-zZHLlm", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.182:43627", host: "192.168.50.182")
+            ],
+            tailnetPeers: [
+                .init(name: "MONROE's Z Fold8 Ultra", address: "100.118.229.7"),
+                .init(name: "Pixel 6a", address: "100.102.124.43")
+            ],
+            knownDevices: [knownFold],
+            verifiedIdentities: [
+                "adb-RFGL7122PBK-kMJolz._adb-tls-connect._tcp": .init(
+                    displayName: "MONROE's Z Fold8 Ultra",
+                    model: "SM-F976U",
+                    hardwareSerial: "RFGL7122PBK"
+                )
+            ],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(reconciled.count == 3, "Fold8 (deduped via stable hardwareSerial + tailnetIP), Pixel 6a (Tailscale), and Flip7 (mDNS) must be 3 devices, excluding emulator")
+        precondition(reconciled[0].displayName == "MONROE's Z Fold8 Ultra" && reconciled[0].isConnected && reconciled[0].endpoint == "192.168.50.46:42673" && reconciled[0].tailnetIP == "100.118.229.7")
+        precondition(reconciled[1].displayName == "Pixel 6a" && reconciled[1].transport == .tailscale && reconciled[1].isKnown)
+        precondition(reconciled[2].mdnsServiceName == "adb-R5CY74DR4DN-zZHLlm" && !reconciled[2].isKnown)
+
+        // 3b. F1 regression: a different phone reusing a starred phone's endpoint must NOT inherit its ID or star.
+        let reusedEndpoint = PairingEngine.reconcileDevices(
+            rows: [],
+            services: [
+                .init(name: "adb-OTHER999-zzz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+            ],
+            tailnetPeers: [],
+            knownDevices: [knownFold],
+            verifiedIdentities: [:],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(reusedEndpoint.count == 1)
+        precondition(reusedEndpoint[0].id != knownFold.id && !reusedEndpoint[0].autoConnect && !reusedEndpoint[0].isKnown, "Reused DHCP endpoint with different serial must not inherit star or identity")
+
+        // 3c. F2 regression: two Tailscale peers with identical HostName stay separate and never share a star.
+        let knownPixelOne = PairingEngine.KnownDevice(
+            id: "tailnet:100.102.124.1",
+            displayName: "Pixel 6a",
+            model: "Pixel 6a",
+            hardwareSerial: nil,
+            mdnsServiceName: nil,
+            tailnetIP: "100.102.124.1",
+            tailnetName: "Pixel 6a",
+            lastEndpoint: nil,
+            autoConnect: true,
+            lastConnectedAt: nil
+        )
+        let sameNamePeers = PairingEngine.reconcileDevices(
+            rows: [],
+            services: [],
+            tailnetPeers: [
+                .init(name: "Pixel 6a", address: "100.102.124.1"),
+                .init(name: "Pixel 6a", address: "100.102.124.2")
+            ],
+            knownDevices: [knownPixelOne],
+            verifiedIdentities: [:],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(sameNamePeers.count == 2, "Two Tailscale peers with the same display name must never collapse into one row")
+        precondition(sameNamePeers.filter(\.autoConnect).count == 1, "Only the starred peer IP may inherit auto-connect")
+        precondition(sameNamePeers.first { $0.tailnetIP == "100.102.124.2" }?.autoConnect == false)
+
+        // 3d. F3 regression: LAN device must NOT retain saved tailnetIP when tailnetPeers is empty.
+        let noTailnet = PairingEngine.reconcileDevices(
+            rows: [],
+            services: [
+                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+            ],
+            tailnetPeers: [],
+            knownDevices: [knownFold],
+            verifiedIdentities: [:],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(noTailnet.count == 1 && noTailnet[0].tailnetIP == nil, "Offline/unavailable Tailscale IP must not be attached to LAN row")
+
+        // 3e. F5 regression: USB-connected phone + available wireless mDNS service for same serial remain independent.
+        let usbAndWifi = PairingEngine.reconcileDevices(
+            rows: [
+                PairingEngine.DeviceRow(
+                    serial: "RFGL7122PBK",
+                    state: "device",
+                    model: "SM F976U",
+                    product: nil,
+                    device: nil,
+                    transportID: "1",
+                    isUSB: true
+                )
+            ],
+            services: [
+                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+            ],
+            tailnetPeers: [],
+            knownDevices: [knownFold],
+            verifiedIdentities: [
+                "RFGL7122PBK": .init(displayName: "MONROE's Z Fold8 Ultra", model: "SM-F976U", hardwareSerial: "RFGL7122PBK")
+            ],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(usbAndWifi.count == 2, "USB row must not absorb available wireless mDNS service")
+        let usbRow = usbAndWifi.first { $0.transport == .usb }!
+        let wifiRow = usbAndWifi.first { $0.transport == .wifi }!
+        precondition(usbRow.isConnected && !usbRow.canDisconnect && !usbRow.canToggleAutoConnect)
+        precondition(!wifiRow.isConnected && wifiRow.canToggleAutoConnect && wifiRow.autoConnect)
+
+        // 3f. Round 3 F3 regression: merging previously USB-identified record + starred Tailscale record preserves the star and collapses duplicates.
+        let usbKnown = PairingEngine.KnownDevice(
+            id: "RFGL7122PBK",
+            displayName: "MONROE's Z Fold8 Ultra",
+            model: "SM-F976U",
+            hardwareSerial: "RFGL7122PBK",
+            mdnsServiceName: nil,
+            tailnetIP: nil,
+            tailnetName: nil,
+            lastEndpoint: nil,
+            autoConnect: false,
+            lastConnectedAt: nil
+        )
+        let starredTailnetKnown = PairingEngine.KnownDevice(
+            id: "tailnet:100.118.229.7",
+            displayName: "MONROE's Z Fold8 Ultra",
+            model: nil,
+            hardwareSerial: nil,
+            mdnsServiceName: nil,
+            tailnetIP: "100.118.229.7",
+            tailnetName: "MONROE's Z Fold8 Ultra",
+            lastEndpoint: nil,
+            autoConnect: true,
+            lastConnectedAt: nil
+        )
+        let mergedKnown = PairingEngine.mergingKnownDevices(
+            [usbKnown, starredTailnetKnown],
+            id: "RFGL7122PBK",
+            displayName: "MONROE's Z Fold8 Ultra",
+            model: "SM-F976U",
+            hardwareSerial: "RFGL7122PBK",
+            mdnsServiceName: nil,
+            tailnetIP: "100.118.229.7",
+            tailnetName: "MONROE's Z Fold8 Ultra",
+            lastEndpoint: "100.118.229.7:41234",
+            autoConnectOverride: nil,
+            connectedNow: true
+        )
+        precondition(mergedKnown.count == 1 && mergedKnown[0].id == "RFGL7122PBK" && mergedKnown[0].autoConnect && mergedKnown[0].tailnetIP == "100.118.229.7", "Merging USB and starred Tailscale records must preserve explicit star and deduplicate")
+
+        // 3g. Round 3 F7 regression: offline mDNS transport with fresh matching mDNS service becomes reconnectable (.available).
+        let offlineReconciled = PairingEngine.reconcileDevices(
+            rows: [
+                PairingEngine.DeviceRow(
+                    serial: "adb-RFGL7122PBK-kMJolz._adb-tls-connect._tcp",
+                    state: "offline",
+                    model: "SM F976U",
+                    product: nil,
+                    device: nil,
+                    transportID: "4",
+                    isUSB: false
+                )
+            ],
+            services: [
+                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:49999", host: "192.168.50.46")
+            ],
+            tailnetPeers: [],
+            knownDevices: [knownFold],
+            verifiedIdentities: [:],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(offlineReconciled.count == 1 && offlineReconciled[0].state == .available && offlineReconciled[0].endpoint == "192.168.50.46:49999", "Fresh mDNS service must promote stale offline mDNS row to reconnectable")
+
+        // 3h. Round 4 F8 + F9 regressions:
+        // (a) Offline Tailscale row with live eligible peer promotes to .available.
+        let offlineTailscale = PairingEngine.reconcileDevices(
+            rows: [
+                PairingEngine.DeviceRow(serial: "100.118.229.7:41234", state: "offline", model: "SM F976U", product: nil, device: nil, transportID: "5", isUSB: false)
+            ],
+            services: [],
+            tailnetPeers: [.init(name: "MONROE's Z Fold8 Ultra", address: "100.118.229.7")],
+            knownDevices: [knownFold],
+            verifiedIdentities: [:],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(offlineTailscale.count == 1 && offlineTailscale[0].state == .available && offlineTailscale[0].transport == .tailscale, "Eligible live Tailscale peer must promote offline Tailscale row to .available")
+
+        // (b) Connected Tailscale row must NOT have its active endpoint overwritten by a matching LAN mDNS service.
+        let connectedTailscale = PairingEngine.reconcileDevices(
+            rows: [
+                PairingEngine.DeviceRow(serial: "100.118.229.7:41234", state: "device", model: "SM F976U", product: nil, device: nil, transportID: "6", isUSB: false)
+            ],
+            services: [
+                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+            ],
+            tailnetPeers: [.init(name: "MONROE's Z Fold8 Ultra", address: "100.118.229.7")],
+            knownDevices: [knownFold],
+            verifiedIdentities: [
+                "100.118.229.7:41234": .init(displayName: "MONROE's Z Fold8 Ultra", model: "SM-F976U", hardwareSerial: "RFGL7122PBK")
+            ],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(connectedTailscale.count == 1 && connectedTailscale[0].transport == .tailscale && connectedTailscale[0].endpoint == "100.118.229.7:41234", "Connected Tailscale endpoint must not be overwritten by LAN mDNS discovery")
+
+        // 3i. Round 5 F6 regression: endpoint-only offline row without stable identity must not expose auto-connect toggle.
+        let endpointOnlyOffline = PairingEngine.reconcileDevices(
+            rows: [
+                PairingEngine.DeviceRow(serial: "192.168.1.99:44444", state: "offline", model: nil, product: nil, device: nil, transportID: "9", isUSB: false)
+            ],
+            services: [],
+            tailnetPeers: [],
+            knownDevices: [],
+            verifiedIdentities: [:],
+            busyStates: [:],
+            companionStates: [:],
+            rowErrors: [:]
+        )
+        precondition(endpointOnlyOffline.count == 1 && !endpointOnlyOffline[0].canToggleAutoConnect, "Endpoint-only offline row without stable identity must not offer auto-connect star")
+
+        // Setup isolated temp directory for fake adb executable.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("connect-android-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let fake = directory.appendingPathComponent("adb")
         let calls = directory.appendingPathComponent("calls")
+        let envLog = directory.appendingPathComponent("env")
+
         func install(_ body: String) throws {
-            try ("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls.path + "'\n" + body).write(to: fake, atomically: true, encoding: .utf8)
+            try ("""
+            #!/bin/sh
+            printf '%s\\n' "$*" >> '\(calls.path)'
+            printf '%s:ADB_MDNS_AUTO_CONNECT=%s\\n' "$1" "$ADB_MDNS_AUTO_CONNECT" >> '\(envLog.path)'
+            """ + "\n" + body).write(to: fake, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
             try? FileManager.default.removeItem(at: calls)
+            try? FileManager.default.removeItem(at: envLog)
         }
         func history() -> String { (try? String(contentsOf: calls, encoding: .utf8)) ?? "" }
-        func wait(_ predicate: () -> Bool, seconds: Double = 8) async throws {
+        func callLines() -> [String] { history().split(separator: "\n").map(String.init) }
+        func wait(_ predicate: () -> Bool, seconds: Double = 8, line: Int = #line) async throws {
             let deadline = Date().addingTimeInterval(seconds)
             while !predicate() && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
-            precondition(predicate(), "Timed out waiting for engine state")
+            if !predicate() {
+                fputs("FAIL at line \(line)\nCalls:\n\(history())\n", stderr)
+            }
+            precondition(predicate(), "Timed out waiting for engine state at line \(line)")
         }
+        func makeEngine() -> PairingEngine {
+            let engine = PairingEngine(defaults: defaults)
+            engine.tailnetEnabled = false
+            engine.pollingEnabled = false
+            engine.bonjourEnabled = false
+            return engine
+        }
+
+        // 4. Existing verified connection preserves ADB server and populates friendly name.
         try install("""
         case "$*" in
-          'devices -l') printf 'List of devices attached\\n192.168.1.2:38222 device\\n';;
+          'devices -l') printf 'List of devices attached\\n192.168.1.2:38222 device model:SM_F976U\\n';;
+          'mdns services') echo 'List of discovered mdns services';;
           '-s 192.168.1.2:38222 get-state') echo device;;
-          '-s 192.168.1.2:38222 shell getprop ro.product.model') echo TestPhone;;
+          '-s 192.168.1.2:38222 shell getprop ro.product.model') echo SM-F976U;;
+          '-s 192.168.1.2:38222 shell settings get global device_name') echo "Monroe's Fold";;
+          '-s 192.168.1.2:38222 shell getprop ro.serialno') echo RFGL7122PBK;;
+          '-s 192.168.1.2:38222 shell pm list packages com.monroestone.connectandroid') echo '';;
           *) exit 7;;
         esac
         """)
-        let existing = PairingEngine(); existing.tailnetEnabled = false; existing.start(adbURL: fake)
-        try await wait { existing.phase == .connected }
-        precondition(existing.deviceName == "TestPhone")
+        let existing = makeEngine()
+        existing.start(adbURL: fake)
+        try await wait { existing.connectedDevices.count == 1 }
+        precondition(existing.connectedDevices[0].displayName == "Monroe's Fold")
+        precondition(existing.connectedDevices[0].model == "SM-F976U")
         precondition(!history().contains("kill-server"), "Existing verified connection must preserve server")
         existing.stop()
+
+        // 4b. F7 regression: empty first inventory followed by non-empty second inventory must preserve server.
+        let secondCheckFile = directory.appendingPathComponent("second_check")
+        try install("""
+        case "$*" in
+          'devices -l')
+            if test -f '\(secondCheckFile.path)'; then
+              printf 'List of devices attached\\nusb12345 device usb:1-1 model:Pixel_6a\\n'
+            else
+              touch '\(secondCheckFile.path)'
+              echo 'List of devices attached'
+            fi
+            ;;
+          'mdns services') echo 'List of discovered mdns services';;
+          '-s usb12345 get-state') echo device;;
+          '-s usb12345 shell getprop ro.product.model') echo Pixel 6a;;
+          '-s usb12345 shell getprop ro.serialno') echo usb12345;;
+          '-s usb12345 shell pm list packages com.monroestone.connectandroid') echo '';;
+          *) exit 7;;
+        esac
+        """)
+        let secondCheck = makeEngine()
+        secondCheck.start(adbURL: fake)
+        try await wait { secondCheck.connectedDevices.count == 1 }
+        precondition(!history().contains("kill-server"), "Transport appearing on second inventory check must prevent server kill")
+        secondCheck.stop()
+
+        // 5. Unauthorized transport still protects server.
         try install("""
         case "$*" in
           'devices -l') printf 'List of devices attached\\nphone unauthorized\\n';;
@@ -51,73 +390,494 @@ import Foundation
           *) exit 7;;
         esac
         """)
-        let unauthorized = PairingEngine(); unauthorized.tailnetEnabled = false; unauthorized.start(adbURL: fake)
-        try await wait { unauthorized.phase == .scanning }
+        let unauthorized = makeEngine()
+        unauthorized.start(adbURL: fake)
+        try await wait { !unauthorized.isPreparing && unauthorized.devices.count == 1 }
         precondition(!history().contains("kill-server"), "Unauthorized transport still protects server")
-        precondition(unauthorized.qrPayload?.hasPrefix("WIFI:T:ADB;S:studio-") == true)
-        let password = unauthorized.qrPayload!.components(separatedBy: "P:")[1].components(separatedBy: ";")[0]
-        precondition(!unauthorized.log.contains(password), "QR secret must never enter log")
+        precondition(unauthorized.devices[0].state == .unauthorized)
         unauthorized.stop()
-        try await Task.sleep(nanoseconds: 300_000_000)
-        precondition(unauthorized.qrPayload == nil && unauthorized.phase == .idle)
-        let nameFile = directory.appendingPathComponent("service")
+
+        // 6. Multi-device LAN discovery, explicit connect/disconnect, companion re-check on refresh (F6), star-only launch auto-connect (F2/F4), and serial mismatch rejection (F1).
+        defaults.removePersistentDomain(forName: suiteName)
+        let stateFile = directory.appendingPathComponent("connected_list")
+        try "".write(to: stateFile, atomically: true, encoding: .utf8)
+        let companionInstalledFile = directory.appendingPathComponent("companion_installed")
+        let grantFile = directory.appendingPathComponent("granted")
+        let mdnsDelayFile = directory.appendingPathComponent("mdns_visible")
+        try "1".write(to: mdnsDelayFile, atomically: true, encoding: .utf8)
+        try install("""
+        case "$*" in
+          'devices -l')
+            echo 'List of devices attached'
+            cat '\(stateFile.path)'
+            ;;
+          'kill-server'|'start-server') exit 0;;
+          'mdns services')
+            echo 'List of discovered mdns services'
+            if test -f '\(mdnsDelayFile.path)'; then
+              echo 'adb-GINA111-abc _adb-tls-connect._tcp 192.168.1.55:41200'
+              echo 'adb-FOLD222-xyz _adb-tls-connect._tcp 192.168.1.42:38222'
+            fi
+            ;;
+          'connect 192.168.1.42:38222')
+            grep -q '192.168.1.42:38222' '\(stateFile.path)' || echo '192.168.1.42:38222 device model:SM_F976U' >> '\(stateFile.path)'
+            echo 'connected to 192.168.1.42:38222'
+            ;;
+          'connect 192.168.1.55:41200')
+            grep -q '192.168.1.55:41200' '\(stateFile.path)' || echo '192.168.1.55:41200 device model:SM_F766U1' >> '\(stateFile.path)'
+            echo 'connected to 192.168.1.55:41200'
+            ;;
+          'disconnect 192.168.1.55:41200')
+            grep -v '192.168.1.55:41200' '\(stateFile.path)' > '\(stateFile.path).tmp' || true
+            mv '\(stateFile.path).tmp' '\(stateFile.path)'
+            echo 'disconnected 192.168.1.55:41200'
+            ;;
+          'disconnect 192.168.1.42:38222')
+            grep -v '192.168.1.42:38222' '\(stateFile.path)' > '\(stateFile.path).tmp' || true
+            mv '\(stateFile.path).tmp' '\(stateFile.path)'
+            echo 'disconnected 192.168.1.42:38222'
+            ;;
+          '-s 192.168.1.42:38222 get-state') echo device;;
+          '-s 192.168.1.42:38222 shell getprop ro.product.model') echo SM-F976U;;
+          '-s 192.168.1.42:38222 shell settings get global device_name') echo "MONROE's Z Fold8 Ultra";;
+          '-s 192.168.1.42:38222 shell getprop ro.serialno') echo FOLD222;;
+          '-s 192.168.1.42:38222 shell pm list packages com.monroestone.connectandroid')
+            if test -f '\(companionInstalledFile.path)'; then
+              echo 'package:com.monroestone.connectandroid'
+            else
+              echo ''
+            fi
+            ;;
+          '-s 192.168.1.42:38222 shell dumpsys package com.monroestone.connectandroid')
+            if test -f '\(grantFile.path)'; then
+              echo '  android.permission.WRITE_SECURE_SETTINGS: granted=true'
+            else
+              echo '  android.permission.WRITE_SECURE_SETTINGS: granted=false'
+            fi
+            ;;
+          '-s 192.168.1.42:38222 shell pm grant com.monroestone.connectandroid android.permission.WRITE_SECURE_SETTINGS')
+            touch '\(grantFile.path)'
+            ;;
+          '-s 192.168.1.55:41200 get-state') echo device;;
+          '-s 192.168.1.55:41200 shell getprop ro.product.model') echo SM-F766U1;;
+          '-s 192.168.1.55:41200 shell settings get global device_name') echo "Gina's Z Flip7";;
+          '-s 192.168.1.55:41200 shell getprop ro.serialno') echo GINA111;;
+          '-s 192.168.1.55:41200 shell pm list packages com.monroestone.connectandroid') echo '';;
+          *) exit 9;;
+        esac
+        """)
+
+        let picker = makeEngine()
+        picker.start(adbURL: fake)
+        try await wait { picker.refreshCount >= 1 && picker.availableDevices.count == 2 }
+        precondition(picker.connectedDevices.isEmpty, "Unstarred LAN phones must never auto-connect")
+        precondition(!callLines().contains { $0.hasPrefix("connect ") }, "No adb connect should run without user selection or star")
+        precondition(history().components(separatedBy: "kill-server").count == 2, "Empty inventory refreshes exactly once")
+        let startServerEnv = (try? String(contentsOf: envLog, encoding: .utf8)) ?? ""
+        precondition(startServerEnv.contains("devices:ADB_MDNS_AUTO_CONNECT=0\n"), "Initial adb devices must set ADB_MDNS_AUTO_CONNECT=0")
+        precondition(startServerEnv.contains("start-server:ADB_MDNS_AUTO_CONNECT=0\n"), "Fresh server must set ADB_MDNS_AUTO_CONNECT=0")
+
+        // Connect Fold explicitly (companion initially NOT installed).
+        let foldID = picker.availableDevices.first { $0.endpoint == "192.168.1.42:38222" }!.id
+        picker.connect(deviceID: foldID)
+        try await wait { picker.connectedDevices.count == 1 && picker.connectedDevices[0].companion == .notInstalled }
+        precondition(picker.connectedDevices[0].displayName == "MONROE's Z Fold8 Ultra")
+        precondition(picker.availableDevices.count == 1)
+
+        // F6 regression: install companion while connected -> manual refresh re-checks and surfaces needsGrant -> grant succeeds.
+        try "1".write(to: companionInstalledFile, atomically: true, encoding: .utf8)
+        let beforeRefresh = picker.refreshCount
+        picker.refresh()
+        try await wait { picker.refreshCount > beforeRefresh && picker.connectedDevices[0].companion == .needsGrant }
+        picker.allowPhoneControls(deviceID: picker.connectedDevices[0].id)
+        try await wait { picker.connectedDevices[0].companion == .granted }
+
+        // Connect second device simultaneously (multi-device!).
+        let flipID = picker.availableDevices.first { $0.endpoint == "192.168.1.55:41200" }!.id
+        picker.connect(deviceID: flipID)
+        try await wait { picker.connectedDevices.count == 2 }
+
+        // Disconnect ONLY Flip -> Fold remains connected.
+        let connectedFlip = picker.connectedDevices.first { $0.endpoint == "192.168.1.55:41200" }!
+        picker.disconnect(deviceID: connectedFlip.id)
+        try await wait { picker.connectedDevices.count == 1 && picker.availableDevices.count == 1 }
+        precondition(picker.connectedDevices[0].displayName == "MONROE's Z Fold8 Ultra")
+        precondition(picker.availableDevices[0].displayName == "Gina's Z Flip7", "Known name persists after disconnect")
+        precondition(callLines().contains("disconnect 192.168.1.55:41200"))
+
+        // Star ONLY Fold, clear active transports, restart with delayed mDNS (F4 regression) -> Fold auto-connects when discovered within launch window, Flip stays available.
+        picker.toggleAutoConnect(deviceID: picker.connectedDevices[0].id)
+        picker.stop()
+
+        try "".write(to: stateFile, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: mdnsDelayFile)
+        try? FileManager.default.removeItem(at: calls)
+        let relaunched = makeEngine()
+        relaunched.launchAutoConnectWindow = 5.0
+        relaunched.start(adbURL: fake)
+        try await wait { relaunched.refreshCount >= 1 }
+        precondition(relaunched.connectedDevices.isEmpty && relaunched.availableDevices.isEmpty)
+        // Simulate asynchronous discovery arriving shortly after launch.
+        try "1".write(to: mdnsDelayFile, atomically: true, encoding: .utf8)
+        let beforeDelayedRefresh = relaunched.refreshCount
+        relaunched.refresh()
+        try await wait { relaunched.refreshCount > beforeDelayedRefresh && relaunched.connectedDevices.count == 1 }
+        precondition(relaunched.connectedDevices[0].displayName == "MONROE's Z Fold8 Ultra")
+        precondition(relaunched.availableDevices.count == 1 && relaunched.availableDevices[0].displayName == "Gina's Z Flip7")
+        precondition(!callLines().contains("connect 192.168.1.55:41200"), "Unstarred phone must never auto-connect on relaunch")
+
+        // F2/F8 regression: disconnecting a starred device keeps it disconnected across observed refresh completions.
+        try? FileManager.default.removeItem(at: calls)
+        relaunched.disconnect(deviceID: relaunched.connectedDevices[0].id)
+        try await wait { relaunched.connectedDevices.isEmpty && relaunched.availableDevices.count == 2 }
+        let beforeDisconnectCheck = relaunched.refreshCount
+        relaunched.refresh()
+        try await wait { relaunched.refreshCount > beforeDisconnectCheck }
+        precondition(relaunched.connectedDevices.isEmpty, "Disconnecting a starred device must keep it disconnected")
+        precondition(!callLines().contains("connect 192.168.1.42:38222"), "Refresh must not reconnect a disconnected starred device")
+
+        // Starring an available device mid-session only takes effect on next launch, not immediately.
+        let availableFlipID = relaunched.availableDevices.first { $0.endpoint == "192.168.1.55:41200" }!.id
+        relaunched.toggleAutoConnect(deviceID: availableFlipID)
+        let beforeStarCheck = relaunched.refreshCount
+        relaunched.refresh()
+        try await wait { relaunched.refreshCount > beforeStarCheck }
+        precondition(relaunched.connectedDevices.isEmpty && !callLines().contains("connect 192.168.1.55:41200"), "Starring an available device must not connect immediately")
+        relaunched.stop()
+
+        // 6b. F1 + F6/F8 regression: dual wireless transports (mDNS + ip:port) + USB on one phone disconnects BOTH wireless serials while preserving USB.
+        let dualState = directory.appendingPathComponent("dual_state")
+        try """
+        adb-FOLD222-xyz._adb-tls-connect._tcp device model:SM_F976U
+        192.168.1.42:38222 device model:SM_F976U
+        FOLD222 device usb:1-1 model:SM_F976U
+        """.write(to: dualState, atomically: true, encoding: .utf8)
+        try install("""
+        case "$*" in
+          'devices -l')
+            echo 'List of devices attached'
+            cat '\(dualState.path)'
+            ;;
+          'mdns services')
+            echo 'List of discovered mdns services'
+            echo 'adb-FOLD222-xyz _adb-tls-connect._tcp 192.168.1.42:38222'
+            ;;
+          'disconnect adb-FOLD222-xyz._adb-tls-connect._tcp')
+            grep -v 'adb-FOLD222-xyz._adb-tls-connect._tcp' '\(dualState.path)' > '\(dualState.path).tmp' || true
+            mv '\(dualState.path).tmp' '\(dualState.path)'
+            ;;
+          'disconnect 192.168.1.42:38222')
+            grep -v '192.168.1.42:38222' '\(dualState.path)' > '\(dualState.path).tmp' || true
+            mv '\(dualState.path).tmp' '\(dualState.path)'
+            ;;
+          '-s '*get-state) echo device;;
+          '-s '*'shell getprop ro.product.model') echo SM-F976U;;
+          '-s '*'shell settings get global device_name') echo "MONROE's Z Fold8 Ultra";;
+          '-s '*'shell getprop ro.serialno') echo FOLD222;;
+          '-s '*'shell pm list packages com.monroestone.connectandroid') echo '';;
+          *) exit 9;;
+        esac
+        """)
+        let dual = makeEngine()
+        dual.start(adbURL: fake)
+        try await wait { dual.refreshCount >= 1 && dual.connectedDevices.count == 2 }
+        let wirelessFold = dual.connectedDevices.first { $0.transport == .wifi }!
+        precondition(wirelessFold.wirelessSerials.count == 2, "Both wireless serials must be tracked on the merged wireless row")
+        dual.disconnect(deviceID: wirelessFold.id)
+        try await wait { dual.connectedDevices.count == 1 && dual.availableDevices.count == 1 }
+        precondition(dual.connectedDevices[0].transport == .usb, "USB transport must remain connected after wireless disconnect")
+        precondition(callLines().contains("disconnect adb-FOLD222-xyz._adb-tls-connect._tcp"))
+        precondition(callLines().contains("disconnect 192.168.1.42:38222"))
+        dual.stop()
+
+        // 6c. F1 regression: connecting to an endpoint where a different hardware serial answers must be rejected and disconnected.
         try install("""
         case "$*" in
           'devices -l') echo 'List of devices attached';;
           'kill-server'|'start-server') exit 0;;
           'mdns services')
+            echo 'List of discovered mdns services'
+            echo 'adb-FOLD222-xyz _adb-tls-connect._tcp 192.168.1.42:38222'
+            ;;
+          'connect 192.168.1.42:38222') echo 'connected to 192.168.1.42:38222';;
+          'disconnect 192.168.1.42:38222') echo 'disconnected';;
+          '-s 192.168.1.42:38222 get-state') echo device;;
+          '-s 192.168.1.42:38222 shell getprop ro.product.model') echo WrongModel;;
+          '-s 192.168.1.42:38222 shell getprop ro.serialno') echo WRONG999;;
+          *) exit 9;;
+        esac
+        """)
+        let mismatch = makeEngine()
+        mismatch.start(adbURL: fake)
+        try await wait { mismatch.refreshCount >= 1 && mismatch.availableDevices.count == 1 }
+        // Wait for auto-connect (or trigger explicitly) to hit the serial mismatch and reject.
+        if mismatch.availableDevices[0].errorMessage == nil && !mismatch.availableDevices[0].isBusy {
+            mismatch.connect(deviceID: mismatch.availableDevices[0].id)
+        }
+        try await wait { mismatch.availableDevices.first?.errorMessage != nil }
+        precondition(mismatch.connectedDevices.isEmpty, "Hardware serial mismatch must never report connected")
+        precondition(callLines().contains("disconnect 192.168.1.42:38222"), "Mismatched endpoint must be disconnected")
+        mismatch.stop()
+
+        // 6d. Round 3 F1 regression: replacing same IP:port with a new transport_id invalidates cached identity and revalidates.
+        let tidFile = directory.appendingPathComponent("tid_phase")
+        try "1".write(to: tidFile, atomically: true, encoding: .utf8)
+        try install("""
+        phase=$(cat '\(tidFile.path)')
+        case "$*" in
+          'devices -l')
+            if [ "$phase" = "1" ]; then
+              printf 'List of devices attached\\n192.168.1.88:40000 device model:PhoneOne transport_id:10\\n'
+            else
+              printf 'List of devices attached\\n192.168.1.88:40000 device model:PhoneTwo transport_id:11\\n'
+            fi
+            ;;
+          'mdns services') echo 'List of discovered mdns services';;
+          '-s 192.168.1.88:40000 get-state'|'-t 10 get-state'|'-t 11 get-state') echo device;;
+          '-s 192.168.1.88:40000 shell getprop ro.product.model'|'-t 10 shell getprop ro.product.model'|'-t 11 shell getprop ro.product.model')
+            if [ "$phase" = "1" ]; then echo PhoneOne; else echo PhoneTwo; fi;;
+          '-s 192.168.1.88:40000 shell settings get global device_name'|'-t 10 shell settings get global device_name'|'-t 11 shell settings get global device_name')
+            if [ "$phase" = "1" ]; then echo "Phone One"; else echo "Phone Two"; fi;;
+          '-s 192.168.1.88:40000 shell getprop ro.serialno'|'-t 10 shell getprop ro.serialno'|'-t 11 shell getprop ro.serialno')
+            if [ "$phase" = "1" ]; then echo SER1; else echo SER2; fi;;
+          '-s 192.168.1.88:40000 shell pm list packages com.monroestone.connectandroid'|'-t 10 shell pm list packages com.monroestone.connectandroid'|'-t 11 shell pm list packages com.monroestone.connectandroid') echo '';;
+          *) exit 9;;
+        esac
+        """)
+        let tidEngine = makeEngine()
+        tidEngine.start(adbURL: fake)
+        try await wait { tidEngine.refreshCount >= 1 && tidEngine.connectedDevices.first?.displayName == "Phone One" }
+        try "2".write(to: tidFile, atomically: true, encoding: .utf8)
+        let beforeTidRefresh = tidEngine.refreshCount
+        tidEngine.refresh()
+        try await wait { tidEngine.refreshCount > beforeTidRefresh && tidEngine.connectedDevices.first?.displayName == "Phone Two" }
+        precondition(tidEngine.connectedDevices[0].hardwareSerial == "SER2", "New transport_id must invalidate cached identity and revalidate")
+        tidEngine.stop()
+
+        // 6e. Round 3 F6 regression: USB + Wi-Fi for the same phone sync companion grant across both rows, and explicit refresh detects revocation.
+        let syncGrantFile = directory.appendingPathComponent("sync_granted")
+        try install("""
+        case "$*" in
+          'devices -l')
+            printf 'List of devices attached\\n192.168.1.42:38222 device model:SM_F976U transport_id:20\\nFOLD222 device usb:1-1 model:SM_F976U transport_id:21\\n'
+            ;;
+          'mdns services') echo 'List of discovered mdns services';;
+          '-s '*get-state|'-t '*get-state) echo device;;
+          '-s '*'shell getprop ro.product.model'|'-t '*'shell getprop ro.product.model') echo SM-F976U;;
+          '-s '*'shell settings get global device_name'|'-t '*'shell settings get global device_name') echo "MONROE's Z Fold8 Ultra";;
+          '-s '*'shell getprop ro.serialno'|'-t '*'shell getprop ro.serialno') echo FOLD222;;
+          '-s '*'shell pm list packages com.monroestone.connectandroid'|'-t '*'shell pm list packages com.monroestone.connectandroid') echo 'package:com.monroestone.connectandroid';;
+          '-s '*'shell dumpsys package com.monroestone.connectandroid'|'-t '*'shell dumpsys package com.monroestone.connectandroid')
+            if test -f '\(syncGrantFile.path)'; then
+              echo '  android.permission.WRITE_SECURE_SETTINGS: granted=true'
+            else
+              echo '  android.permission.WRITE_SECURE_SETTINGS: granted=false'
+            fi
+            ;;
+          '-t 20 shell pm grant com.monroestone.connectandroid android.permission.WRITE_SECURE_SETTINGS')
+            touch '\(syncGrantFile.path)'
+            ;;
+          *) exit 9;;
+        esac
+        """)
+        let syncEngine = makeEngine()
+        syncEngine.start(adbURL: fake)
+        try await wait { syncEngine.connectedDevices.count == 2 && syncEngine.connectedDevices.allSatisfy { $0.companion == .needsGrant } }
+        let wifiRowID = syncEngine.connectedDevices.first { $0.transport == .wifi }!.id
+        syncEngine.allowPhoneControls(deviceID: wifiRowID)
+        try await wait { syncEngine.connectedDevices.allSatisfy { $0.companion == .granted } }
+        precondition(callLines().contains("-t 20 shell pm grant com.monroestone.connectandroid android.permission.WRITE_SECURE_SETTINGS"), "Privilege grant must target verified transport_id via -t")
+        // Revoke permission externally -> explicit refresh must detect revocation on both rows.
+        try? FileManager.default.removeItem(at: syncGrantFile)
+        let beforeRevokeRefresh = syncEngine.refreshCount
+        syncEngine.refresh()
+        try await wait { syncEngine.refreshCount > beforeRevokeRefresh && syncEngine.connectedDevices.allSatisfy { $0.companion == .needsGrant } }
+        syncEngine.stop()
+
+        // 6f. Round 4 F3 regression: "already connected" mismatch must NOT disconnect pre-existing transport.
+        try install("""
+        case "$*" in
+          'devices -l') printf 'List of devices attached\\n192.168.1.42:38222 device model:WrongModel transport_id:30\\n';;
+          'mdns services')
+            echo 'List of discovered mdns services'
+            echo 'adb-FOLD222-xyz _adb-tls-connect._tcp 192.168.1.42:38222'
+            ;;
+          'connect 192.168.1.42:38222') echo 'already connected to 192.168.1.42:38222';;
+          'disconnect 192.168.1.42:38222') echo 'should not disconnect';;
+          '-t 30 get-state'|'-s 192.168.1.42:38222 get-state') echo device;;
+          '-t 30 shell getprop ro.product.model'|'-s 192.168.1.42:38222 shell getprop ro.product.model') echo WrongModel;;
+          '-t 30 shell getprop ro.serialno'|'-s 192.168.1.42:38222 shell getprop ro.serialno') echo WRONG999;;
+          '-t 30 shell pm list packages com.monroestone.connectandroid') echo '';;
+          *) exit 9;;
+        esac
+        """)
+        let preserveExisting = makeEngine()
+        preserveExisting.start(adbURL: fake)
+        try await wait { preserveExisting.refreshCount >= 1 && preserveExisting.availableDevices.count == 1 }
+        if preserveExisting.availableDevices[0].errorMessage == nil && !preserveExisting.availableDevices[0].isBusy {
+            preserveExisting.connect(deviceID: preserveExisting.availableDevices[0].id)
+        }
+        try await wait { preserveExisting.availableDevices.first?.errorMessage != nil }
+        precondition(!callLines().contains("disconnect 192.168.1.42:38222"), "Mismatch cleanup must never disconnect a pre-existing transport")
+        preserveExisting.stop()
+
+        // 6g. Round 5 F1 regression: missing ro.serialno must NOT satisfy an expected hardware serial.
+        try install("""
+        case "$*" in
+          'devices -l') echo 'List of devices attached';;
+          'kill-server'|'start-server') exit 0;;
+          'mdns services')
+            echo 'List of discovered mdns services'
+            echo 'adb-FOLD222-xyz _adb-tls-connect._tcp 192.168.1.42:38222'
+            ;;
+          'connect 192.168.1.42:38222') echo 'connected to 192.168.1.42:38222';;
+          'disconnect 192.168.1.42:38222') echo 'disconnected';;
+          '-s 192.168.1.42:38222 get-state') echo device;;
+          '-s 192.168.1.42:38222 shell getprop ro.product.model') echo MissingSerialPhone;;
+          '-s 192.168.1.42:38222 shell getprop ro.serialno') echo '';;
+          *) exit 9;;
+        esac
+        """)
+        let missingSerial = makeEngine()
+        missingSerial.start(adbURL: fake)
+        try await wait { missingSerial.refreshCount >= 1 && missingSerial.availableDevices.count == 1 }
+        if missingSerial.availableDevices[0].errorMessage == nil && !missingSerial.availableDevices[0].isBusy {
+            missingSerial.connect(deviceID: missingSerial.availableDevices[0].id)
+        }
+        try await wait { missingSerial.availableDevices.first?.errorMessage != nil }
+        precondition(missingSerial.connectedDevices.isEmpty, "Missing ro.serialno must never match an expected hardware serial")
+        precondition(callLines().contains("disconnect 192.168.1.42:38222"))
+        missingSerial.stop()
+
+        // 6h. Round 5 F2 regression: replacing a connected transport_id immediately before Disconnect must NOT disconnect the replacement phone.
+        let replaceBeforeDisconnectFile = directory.appendingPathComponent("replace_before_disc")
+        try "1".write(to: replaceBeforeDisconnectFile, atomically: true, encoding: .utf8)
+        try install("""
+        phase=$(cat '\(replaceBeforeDisconnectFile.path)')
+        case "$*" in
+          'devices -l')
+            if [ "$phase" = "1" ]; then
+              printf 'List of devices attached\\n192.168.1.77:40000 device model:PhoneOne transport_id:40\\n'
+            else
+              printf 'List of devices attached\\n192.168.1.77:40000 device model:PhoneTwo transport_id:41\\n'
+            fi
+            ;;
+          'mdns services') echo 'List of discovered mdns services';;
+          'disconnect 192.168.1.77:40000') echo 'should not disconnect replacement';;
+          '-t 40 get-state'|'-t 41 get-state') echo device;;
+          '-t 40 shell getprop ro.product.model') echo PhoneOne;;
+          '-t 40 shell getprop ro.serialno') echo SER1;;
+          '-t 41 shell getprop ro.product.model') echo PhoneTwo;;
+          '-t 41 shell getprop ro.serialno') echo SER2;;
+          '-t 40 shell pm list packages com.monroestone.connectandroid'|'-t 41 shell pm list packages com.monroestone.connectandroid') echo '';;
+          *) exit 9;;
+        esac
+        """)
+        let disconnectGuard = makeEngine()
+        disconnectGuard.start(adbURL: fake)
+        try await wait { disconnectGuard.refreshCount >= 1 && disconnectGuard.connectedDevices.first?.hardwareSerial == "SER1" }
+        let phoneOneID = disconnectGuard.connectedDevices[0].id
+        // Swap transport_id right before clicking Disconnect on Phone One.
+        try "2".write(to: replaceBeforeDisconnectFile, atomically: true, encoding: .utf8)
+        disconnectGuard.disconnect(deviceID: phoneOneID)
+        try await wait { disconnectGuard.connectedDevices.first?.hardwareSerial == "SER2" }
+        precondition(!callLines().contains("disconnect 192.168.1.77:40000"), "Disconnect must never kill a replacement phone whose transport_id changed")
+        disconnectGuard.stop()
+
+        // 7. QR pairing while another device is ALREADY connected (secret redacted, separate ports, preserves existing connection, opt-in auto-connect stays false).
+        defaults.removePersistentDomain(forName: suiteName)
+        let qrDevicesFile = directory.appendingPathComponent("qr_devices")
+        try "192.168.1.10:35555 device model:ExistingPhone\n".write(to: qrDevicesFile, atomically: true, encoding: .utf8)
+        let nameFile = directory.appendingPathComponent("service")
+        try install("""
+        case "$*" in
+          'devices -l')
+            echo 'List of devices attached'
+            cat '\(qrDevicesFile.path)'
+            ;;
+          'mdns services')
+            echo 'List of discovered mdns services'
             if test -f '\(nameFile.path)'; then
               name=$(cat '\(nameFile.path)')
               printf '%s _adb-tls-pairing._tcp 192.168.1.2:37111\\n' "$name"
               echo 'studio-wrong _adb-tls-pairing._tcp 192.168.1.3:39999'
-              echo 'adb-phone _adb-tls-connect._tcp 192.168.1.2:38222'
-            fi;;
-          'pair 192.168.1.2:37111') read secret; echo 'Successfully paired to 192.168.1.2:37111 [guid=adb-phone]';;
-          'connect 192.168.1.2:38222') echo 'connected to 192.168.1.2:38222';;
+              echo 'adb-OLD000-zzz _adb-tls-connect._tcp 192.168.1.2:38111'
+              echo 'adb-NEW999-abc _adb-tls-connect._tcp 192.168.1.2:38222'
+            fi
+            ;;
+          'pair 192.168.1.2:37111')
+            read secret
+            echo 'Successfully paired to 192.168.1.2:37111 [guid=adb-NEW999-abc]'
+            ;;
+          'connect 192.168.1.2:38222')
+            echo '192.168.1.2:38222 device model:FreshPhone' >> '\(qrDevicesFile.path)'
+            echo 'connected to 192.168.1.2:38222'
+            ;;
+          '-s 192.168.1.10:35555 get-state') echo device;;
+          '-s 192.168.1.10:35555 shell getprop ro.product.model') echo ExistingPhone;;
+          '-s 192.168.1.10:35555 shell getprop ro.serialno') echo EXIST111;;
+          '-s 192.168.1.10:35555 shell pm list packages com.monroestone.connectandroid') echo '';;
           '-s 192.168.1.2:38222 get-state') echo device;;
           '-s 192.168.1.2:38222 shell getprop ro.product.model') echo FreshPhone;;
+          '-s 192.168.1.2:38222 shell settings get global device_name') echo "Fresh Phone";;
+          '-s 192.168.1.2:38222 shell getprop ro.serialno') echo NEW999;;
+          '-s 192.168.1.2:38222 shell pm list packages com.monroestone.connectandroid') echo '';;
           *) exit 9;;
         esac
         """)
-        UserDefaults.standard.removeObject(forKey: PairingEngine.lastEndpointKey) // otherwise the remembered address reconnects without a QR
-        let fresh = PairingEngine(); fresh.tailnetEnabled = false; fresh.start(adbURL: fake)
-        try await wait { fresh.phase == .scanning }
-        let selectedName = fresh.qrPayload!.components(separatedBy: "S:")[1].components(separatedBy: ";")[0]
+        let qrEngine = makeEngine()
+        qrEngine.start(adbURL: fake)
+        try await wait { qrEngine.connectedDevices.count == 1 }
+        qrEngine.startQRPairing()
+        try await wait { qrEngine.pairingPhase == .scanning && qrEngine.qrPayload != nil }
+        let payload = qrEngine.qrPayload!
+        precondition(payload.hasPrefix("WIFI:T:ADB;S:studio-"))
+        let password = payload.components(separatedBy: "P:")[1].components(separatedBy: ";")[0]
+        precondition(!qrEngine.log.contains(password), "QR secret must never enter log")
+        let selectedName = payload.components(separatedBy: "S:")[1].components(separatedBy: ";")[0]
         try selectedName.write(to: nameFile, atomically: true, encoding: .utf8)
-        try await wait { fresh.phase == .connected }
-        precondition(fresh.deviceName == "FreshPhone")
-        precondition(history().components(separatedBy: "kill-server").count == 2, "Empty inventory refreshes exactly once")
-        precondition(history().contains("pair 192.168.1.2:37111"))
-        precondition(history().contains("connect 192.168.1.2:38222"))
+        try await wait { qrEngine.pairingPhase == .succeeded && qrEngine.connectedDevices.count == 2 }
+        precondition(!qrEngine.log.contains(password), "QR secret must remain excluded from log")
+        precondition(callLines().contains("pair 192.168.1.2:37111"))
+        precondition(callLines().contains("connect 192.168.1.2:38222"))
+        precondition(!callLines().contains("connect 192.168.1.2:38111"), "Competing same-host service with different GUID must never be connected")
         precondition(!history().contains("39999"), "Unrelated pairing services must not be selected")
-        fresh.stop()
-        let remembered = PairingEngine(); remembered.tailnetEnabled = false; remembered.start(adbURL: fake)
-        try await wait { remembered.phase == .connected }
-        precondition(remembered.qrPayload == nil && remembered.deviceName == "FreshPhone", "Last working address reconnects without a new QR")
-        remembered.stop()
+        precondition(!history().contains("kill-server"), "QR pairing while connected must preserve server")
+        let pairedPhone = qrEngine.connectedDevices.first { $0.endpoint == "192.168.1.2:38222" }!
+        precondition(!pairedPhone.autoConnect, "QR pairing must not implicitly star auto-connect (opt-in only)")
+        qrEngine.stop()
+
+        // 8. Failed inventory must never imply empty inventory.
         try install("exit 1\n")
-        let failed = PairingEngine(); failed.tailnetEnabled = false; failed.start(adbURL: fake)
-        try await wait { failed.phase == .failed }
+        let failed = makeEngine()
+        failed.start(adbURL: fake)
+        try await wait { failed.adbError != nil }
         precondition(!history().contains("kill-server"), "Failed inventory must never imply empty inventory")
         failed.stop()
+
+        // 9. Hanging child cancellation kills only child, never server.
         let pidFile = directory.appendingPathComponent("pid")
         try install("echo $$ > '\(pidFile.path)'\nexec /bin/sleep 30\n")
-        let hanging = PairingEngine(); hanging.tailnetEnabled = false; hanging.start(adbURL: fake)
+        let hanging = makeEngine()
+        hanging.start(adbURL: fake)
         try await wait { FileManager.default.fileExists(atPath: pidFile.path) }
         let pid = Int32(try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))!
         hanging.stop()
         try await wait { kill(pid, 0) != 0 }
         precondition(!history().contains("kill-server"), "Cancelling an inventory child must not stop the shared server")
-        // Companion detection and grant parsing.
+
+        // 10. Companion detection and grant parsing.
         precondition(PairingEngine.listsPackage("package:com.monroestone.connectandroid\n", PairingEngine.companionPackage))
         precondition(!PairingEngine.listsPackage("package:com.monroestone.connectandroid.debug\n", PairingEngine.companionPackage))
         precondition(PairingEngine.hasSecureSettingsGrant("  android.permission.WRITE_SECURE_SETTINGS: granted=true\n"))
         precondition(!PairingEngine.hasSecureSettingsGrant("  android.permission.WRITE_SECURE_SETTINGS: granted=false\n"))
-        // Tailnet peers: only my own online Android devices, IPv4 address.
+
+        // 11. Tailnet peers: only my own online Android devices, IPv4 address.
         let status = #"{"Self":{"UserID":1},"Peer":{"a":{"HostName":"fold","OS":"android","Online":true,"UserID":1,"TailscaleIPs":["100.118.229.7","fd7a::1"]},"b":{"HostName":"friend","OS":"android","Online":true,"UserID":2,"TailscaleIPs":["100.67.0.1"]},"c":{"HostName":"pixel","OS":"android","Online":false,"UserID":1,"TailscaleIPs":["100.102.0.1"]},"d":{"HostName":"server","OS":"linux","Online":true,"UserID":1,"TailscaleIPs":["100.108.0.1"]}}}"#
         precondition(PairingEngine.ownAndroidPeers(fromTailscaleStatus: Data(status.utf8)) == [.init(name: "fold", address: "100.118.229.7")])
         precondition(PairingEngine.ownAndroidPeers(fromTailscaleStatus: Data("not json".utf8)).isEmpty)
-        // Port scan finds a real local listener and nothing else in a small range.
+
+        // 12. Port scan finds a real local listener and nothing else in a small range.
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         var bound = sockaddr_in(); bound.sin_family = sa_family_t(AF_INET); bound.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         bound.sin_addr.s_addr = inet_addr("127.0.0.1"); bound.sin_port = 0
@@ -130,7 +890,7 @@ import Foundation
         let scanned = await PairingEngine.openPorts(host: "127.0.0.1", ports: low...(low + 200))
         precondition(scanned.contains(listening), "Scanner must find the open port")
         close(listener)
-        print("PASS: companion detection, own-tailnet peer filter, port scan")
-        print("PASS: transport parsing, service port isolation, verified reuse, preservation, secret redaction, QR selection, fresh restart, child cancellation, failed inventory")
+
+        print("PASS: all multi-device, identity conflict, Tailscale safety, USB+Wi-Fi independence, delayed launch auto-connect, dual-wireless disconnect, companion refresh, QR pairing, and safety checks")
     }
 }
