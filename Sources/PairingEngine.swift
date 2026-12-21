@@ -142,7 +142,7 @@ final class PairingEngine: NSObject, ObservableObject {
 
     static let companionPackage = "com.monroestone.connectandroid"
     static let knownDevicesKey = "knownAndroidDevices.v1"
-    static let selectedADBPathKey = "selectedADBPath"
+    nonisolated static let selectedADBPathKey = "selectedADBPath"
     /// adbd binds wireless debugging to an ephemeral port (Linux 32768–60999).
     static let adbPortRange: ClosedRange<UInt16> = 32768...60999
 
@@ -185,6 +185,8 @@ final class PairingEngine: NSObject, ObservableObject {
     var launchAutoConnectWindow: TimeInterval = 4.0
 
     private let defaults: UserDefaults
+    private let resultURL: URL?
+    private var resultFinished = false
     private var generation = UUID()
     private var startTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
@@ -204,6 +206,7 @@ final class PairingEngine: NSObject, ObservableObject {
     private var companionEpochs: [String: Int] = [:]
     private var grantingPhysicalKeys: Set<String> = []
     private var rowErrors: [String: String] = [:]
+    private var loggedUnusableStates: [String: String] = [:]
     private var pendingLaunchAutoConnectIDs: Set<String> = []
     private var launchAutoConnectDeadline: Date = .distantPast
     private var initialInventoryCompleted = false
@@ -211,16 +214,18 @@ final class PairingEngine: NSObject, ObservableObject {
     private var pendingRefreshIncludeTailscale: Bool?
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, resultURL: URL? = nil) {
         self.defaults = defaults
+        self.resultURL = resultURL
         super.init()
         self.knownDevices = Self.loadKnownDevices(from: defaults)
     }
 
     func start(adbURL: URL? = nil) {
-        stop()
+        stop(emitCancelled: false)
         let run = UUID()
         generation = run
+        resultFinished = false
         log = ""
         adbError = nil
         isPreparing = true
@@ -237,6 +242,7 @@ final class PairingEngine: NSObject, ObservableObject {
         companionEpochs = [:]
         grantingPhysicalKeys = []
         rowErrors = [:]
+        loggedUnusableStates = [:]
         knownDevices = Self.loadKnownDevices(from: defaults)
         pendingLaunchAutoConnectIDs = Set(knownDevices.filter(\.autoConnect).map(\.id))
         launchAutoConnectDeadline = .distantPast
@@ -248,6 +254,8 @@ final class PairingEngine: NSObject, ObservableObject {
         startTask = Task { [weak self] in
             guard let self else { return }
             do {
+                try Task.checkCancellation()
+                try self.writeResult("pending")
                 try await self.prepareAndDiscover(adbURL: adbURL, run: run)
             } catch is CancellationError {
                 // Cancelled by stop() or restart.
@@ -257,12 +265,20 @@ final class PairingEngine: NSObject, ObservableObject {
                     self.isPreparing = false
                     self.isRefreshing = false
                     self.record("Stopped: \(error.localizedDescription)")
+                    self.recordTerminalResult("failed", message: error.localizedDescription)
                 }
             }
         }
     }
 
     func stop() {
+        stop(emitCancelled: true)
+    }
+
+    private func stop(emitCancelled: Bool) {
+        if emitCancelled, resultURL != nil, !resultFinished {
+            recordTerminalResult("cancelled")
+        }
         generation = UUID()
         startTask?.cancel(); startTask = nil
         pollTask?.cancel(); pollTask = nil
@@ -483,6 +499,7 @@ final class PairingEngine: NSObject, ObservableObject {
                     self.pairingPhase = .failed
                     self.pairingStatus = error.localizedDescription
                     self.record("QR pairing failed: \(error.localizedDescription)")
+                    self.recordTerminalResult("failed", message: error.localizedDescription)
                 }
             }
         }
@@ -501,6 +518,47 @@ final class PairingEngine: NSObject, ObservableObject {
     private struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
+    }
+
+    private struct AutomationResult: Encodable {
+        let version = 1
+        let state: String
+        let device: String?
+        let serial: String?
+        let message: String?
+    }
+
+    private func writeResult(_ state: String, device: String? = nil,
+                             serial: String? = nil, message: String? = nil) throws {
+        guard let resultURL, !resultFinished else { return }
+        let files = FileManager.default
+        let staging = resultURL.deletingLastPathComponent()
+            .appendingPathComponent(".connect-android-" + UUID().uuidString, isDirectory: true)
+        do {
+            try files.createDirectory(at: staging, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: staging) }
+            let temporary = staging.appendingPathComponent("result.json")
+            let data = try JSONEncoder().encode(AutomationResult(state: state, device: device,
+                                                                 serial: serial, message: message))
+            guard files.createFile(atPath: temporary.path, contents: data,
+                                   attributes: [.posixPermissions: 0o600]),
+                  Darwin.rename(temporary.path, resultURL.path) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            if state != "pending" {
+                resultFinished = true
+            }
+        } catch {
+            throw Failure(message: "Could not write the automation result. Use a writable result path.")
+        }
+    }
+
+    private func recordTerminalResult(_ state: String, device: String? = nil,
+                                      serial: String? = nil, message: String? = nil) {
+        guard resultURL != nil, !resultFinished else { return }
+        do { try writeResult(state, device: device, serial: serial, message: message) }
+        catch { record(error.localizedDescription) }
     }
 
     private func record(_ message: String) {
@@ -523,19 +581,8 @@ final class PairingEngine: NSObject, ObservableObject {
     }
 
     private func prepareAndDiscover(adbURL: URL?, run: UUID) async throws {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
         if let adbURL { defaults.set(adbURL.path, forKey: Self.selectedADBPathKey) }
-        let candidates = [
-            adbURL?.path,
-            defaults.string(forKey: Self.selectedADBPathKey),
-            ProcessInfo.processInfo.environment["ANDROID_HOME"].map { $0 + "/platform-tools/adb" },
-            ProcessInfo.processInfo.environment["ANDROID_SDK_ROOT"].map { $0 + "/platform-tools/adb" },
-            home + "/Library/Android/sdk/platform-tools/adb",
-            "/opt/homebrew/bin/adb",
-            "/usr/local/bin/adb"
-        ].compactMap { $0 }
-
-        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        guard let path = Self.resolveADB(explicit: adbURL?.path, defaults: defaults) else {
             throw Failure(message: "ADB was not found. Install Android SDK Platform-Tools, then choose its adb executable.")
         }
         adbPath = path
@@ -654,6 +701,13 @@ final class PairingEngine: NSObject, ObservableObject {
                 }
             }
 
+            var activeUnusable: [String: String] = [:]
+            for row in rows where row.state != "device" {
+                activeUnusable[row.serial] = row.state
+                if loggedUnusableStates[row.serial] != row.state {
+                    record("\(row.serial) is listed but not usable: \(Self.unusableReason(state: row.state))")
+                }
+            }
             for row in rows where row.state == "device" && !Self.isEmulatorSerial(row.serial) {
                 if verifiedEntries[row.serial] == nil {
                     if let identity = try? await verify(row.serial, transportID: row.transportID) {
@@ -664,9 +718,35 @@ final class PairingEngine: NSObject, ObservableObject {
                         }
                         verifiedEntries[row.serial] = VerifiedEntry(identity: identity, transportID: row.transportID)
                         recordKnownFromConnectedRow(row, identity: identity)
+                    } else {
+                        guard generation == run else { return }
+                        activeUnusable[row.serial] = "unanswered"
+                        if loggedUnusableStates[row.serial] != "unanswered" {
+                            record("\(row.serial) is listed but not usable: \(Self.unansweredReason)")
+                        }
                     }
                 }
             }
+            if resultURL != nil, !resultFinished {
+                if let ready = verifiedEntries.sorted(by: { $0.key < $1.key }).first {
+                    recordTerminalResult("ready", device: ready.value.identity.model, serial: ready.key)
+                } else {
+                    for row in rows where row.state == "device" && Self.isEmulatorSerial(row.serial) {
+                        if let identity = try? await verify(row.serial, transportID: row.transportID) {
+                            guard generation == run else { return }
+                            recordTerminalResult("ready", device: identity.model, serial: row.serial)
+                            break
+                        } else {
+                            guard generation == run else { return }
+                            activeUnusable[row.serial] = "unanswered"
+                            if loggedUnusableStates[row.serial] != "unanswered" {
+                                record("\(row.serial) is listed but not usable: \(Self.unansweredReason)")
+                            }
+                        }
+                    }
+                }
+            }
+            loggedUnusableStates = activeUnusable
         }
 
         rebuildDevices()
@@ -814,6 +894,7 @@ final class PairingEngine: NSObject, ObservableObject {
             connectedNow: true
         )
         record("Connected \(identity.displayName) (\(endpoint)).")
+        recordTerminalResult("ready", device: identity.model, serial: endpoint)
         busyStates.removeValue(forKey: device.id)
         await refreshInventory(includeTailscale: false, run: run)
     }
@@ -881,6 +962,7 @@ final class PairingEngine: NSObject, ObservableObject {
     private func runQRPairing(run: UUID) async throws {
         let service = "studio-" + (try Self.randomHex(count: 8))
         let password = try Self.randomHex(count: 16)
+        let beforeQR = Set(latestRows.filter { $0.state == "device" }.map(\.serial))
         qrPayload = "WIFI:T:ADB;S:\(service);P:\(password);;"
         pairingPhase = .scanning
         pairingStatus = "Waiting for scan…"
@@ -894,6 +976,26 @@ final class PairingEngine: NSObject, ObservableObject {
             let found = try await services()
             pairing = found.first { $0.name == service && $0.type == "_adb-tls-pairing._tcp" }
             if pairing != nil { break }
+            // ADB may auto-connect a previously paired phone while its Bonjour advertisement is still missing.
+            if let raw = try? await adb(["devices", "-l"], timeout: 5) {
+                guard generation == run else { return }
+                let newlyConnected = Self.deviceRows(raw).filter {
+                    $0.state == "device" && Self.isNetworkSerial($0.serial) && !beforeQR.contains($0.serial)
+                }
+                if newlyConnected.count == 1, let row = newlyConnected.first,
+                   let identity = try? await verify(row.serial, transportID: row.transportID) {
+                    guard generation == run else { return }
+                    verifiedEntries[row.serial] = VerifiedEntry(identity: identity, transportID: row.transportID)
+                    recordKnownFromConnectedRow(row, identity: identity)
+                    record("Verified \(identity.displayName) (\(row.serial)) before QR scan completed.")
+                    await refreshInventory(includeTailscale: false, run: run)
+                    guard generation == run else { return }
+                    pairingPhase = .succeeded
+                    pairingStatus = "Connected \(identity.displayName)"
+                    recordTerminalResult("ready", device: identity.model, serial: row.serial)
+                    return
+                }
+            }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         guard let pairing else {
@@ -925,6 +1027,28 @@ final class PairingEngine: NSObject, ObservableObject {
         while Date() < connectionDeadline {
             try Task.checkCancellation()
             guard generation == run else { return }
+            if let raw = try? await adb(["devices", "-l"], timeout: 5) {
+                guard generation == run else { return }
+                let autoRows = Self.deviceRows(raw).filter {
+                    $0.state == "device" && Self.isNetworkSerial($0.serial)
+                        && Self.matchesPairedDevice($0.serial, host: pairing.host, guid: nonEmptyGuid)
+                }
+                for row in autoRows {
+                    if let identity = try? await verify(row.serial, transportID: row.transportID) {
+                        guard generation == run else { return }
+                        if let expectedPairedHW, identity.hardwareSerial != expectedPairedHW { continue }
+                        verifiedEntries[row.serial] = VerifiedEntry(identity: identity, transportID: row.transportID)
+                        recordKnownFromConnectedRow(row, identity: identity)
+                        record("Paired and verified \(identity.displayName) (\(row.serial)).")
+                        await refreshInventory(includeTailscale: false, run: run)
+                        guard generation == run else { return }
+                        pairingPhase = .succeeded
+                        pairingStatus = "Connected \(identity.displayName)"
+                        recordTerminalResult("ready", device: identity.model, serial: row.serial)
+                        return
+                    }
+                }
+            }
             let found = try await services()
             let matches = found.filter { item in
                 guard item.type == "_adb-tls-connect._tcp", item.endpoint != pairing.endpoint else { return false }
@@ -973,6 +1097,7 @@ final class PairingEngine: NSObject, ObservableObject {
                     guard generation == run else { return }
                     pairingPhase = .succeeded
                     pairingStatus = "Connected \(identity.displayName)"
+                    recordTerminalResult("ready", device: identity.model, serial: connection.endpoint)
                     return
                 } catch is CancellationError {
                     throw CancellationError()
@@ -1236,8 +1361,8 @@ final class PairingEngine: NSObject, ObservableObject {
 // MARK: Pure Parsing, Persistence, Reconciliation & Tailscale Helpers
 
 extension PairingEngine {
-    static func loadKnownDevices(from defaults: UserDefaults) -> [KnownDevice] {
-        guard let data = defaults.data(forKey: knownDevicesKey),
+    nonisolated static func loadKnownDevices(from defaults: UserDefaults) -> [KnownDevice] {
+        guard let data = defaults.data(forKey: "knownAndroidDevices.v1"),
               let decoded = try? JSONDecoder().decode([KnownDevice].self, from: data) else {
             return []
         }
@@ -1257,22 +1382,65 @@ extension PairingEngine {
         dumpsys.contains("android.permission.WRITE_SECURE_SETTINGS: granted=true")
     }
 
-    static func isEmulatorSerial(_ serial: String) -> Bool {
+    nonisolated static func isEmulatorSerial(_ serial: String) -> Bool {
         serial.hasPrefix("emulator-")
     }
 
-    static func isNetworkSerial(_ serial: String) -> Bool {
+    nonisolated static func isNetworkSerial(_ serial: String) -> Bool {
         !isEmulatorSerial(serial) && (serial.contains(":") || serial.contains("._adb-tls-connect._tcp"))
     }
 
-    static func mdnsServiceName(fromSerial serial: String) -> String? {
+    nonisolated static func transport(of serial: String) -> String {
+        if isEmulatorSerial(serial) { return "emulator" }
+        return isNetworkSerial(serial) ? "wifi" : "usb"
+    }
+
+    nonisolated static func resolveADB(explicit: String? = nil, defaults: UserDefaults = .standard) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            explicit,
+            defaults.string(forKey: selectedADBPathKey),
+            ProcessInfo.processInfo.environment["ANDROID_HOME"].map { $0 + "/platform-tools/adb" },
+            ProcessInfo.processInfo.environment["ANDROID_SDK_ROOT"].map { $0 + "/platform-tools/adb" },
+            home + "/Library/Android/sdk/platform-tools/adb",
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb"
+        ].compactMap { $0 }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    nonisolated static let unansweredReason = "ADB lists it as ready, but it did not answer a shell command within 5 seconds. Wake the phone and check it is still on this network or cable."
+
+    /// Why a transport that `adb devices` lists cannot be used yet, in words for the Details log and `--status`.
+    nonisolated static func unusableReason(state: String) -> String {
+        switch state {
+        case "unauthorized": return "this Mac is not authorized. Unlock the phone and accept the debugging prompt, or pair again."
+        case "authorizing": return "authorization is still in progress. Check the phone for a prompt."
+        case "offline": return "the phone is not responding. Wake it, check it is on the same Wi-Fi, or turn Wireless debugging off and on."
+        case "connecting": return "ADB is still connecting to it."
+        case "no": return "ADB has no permission to open this USB device. Replug it and accept the prompt on the phone."
+        case "recovery", "sideload", "bootloader", "rescue": return "it is in \(state) mode, not running Android."
+        default: return "ADB reports it as \(state), which does not accept shell commands."
+        }
+    }
+
+    nonisolated static func matchesPairedDevice(_ serial: String, host: String, guid: String?) -> Bool {
+        if let guid, !guid.isEmpty, serial.hasPrefix(guid), serial.contains("._adb-tls-connect._tcp") {
+            return true
+        }
+        guard let port = serial.lastIndex(of: ":") else { return false }
+        let address = serial[..<port].trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return address == host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    }
+
+    nonisolated static func mdnsServiceName(fromSerial serial: String) -> String? {
         guard let range = serial.range(of: "._adb-tls-connect._tcp") else { return nil }
         let prefix = String(serial[..<range.lowerBound])
         return prefix.isEmpty ? nil : prefix
     }
 
     /// Android names wireless debugging mDNS records `adb-<ro.serialno>-<random>`.
-    static func hardwareSerial(fromMdnsName name: String) -> String? {
+    nonisolated static func hardwareSerial(fromMdnsName name: String) -> String? {
         let base = mdnsServiceName(fromSerial: name) ?? name
         guard base.hasPrefix("adb-") else { return nil }
         let rest = String(base.dropFirst(4))
@@ -1307,7 +1475,7 @@ extension PairingEngine {
         return trimmed
     }
 
-    static func deviceRows(_ output: String) -> [DeviceRow] {
+    nonisolated static func deviceRows(_ output: String) -> [DeviceRow] {
         output.split(separator: "\n").compactMap { line in
             let words = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             guard words.count >= 2,
@@ -1344,7 +1512,7 @@ extension PairingEngine {
         }
     }
 
-    static func parseServices(_ output: String) -> [Service] {
+    nonisolated static func parseServices(_ output: String) -> [Service] {
         output.split(separator: "\n").compactMap { line in
             let words = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             guard words.count == 3,
@@ -1796,7 +1964,7 @@ extension PairingEngine {
 }
 
 @MainActor
-private final class BonjourDiscovery: NSObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
+final class BonjourDiscovery: NSObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
     private var browsers: [NetServiceBrowser] = []
     private var pending: [NetService] = []
     private(set) var services: [PairingEngine.Service] = []
