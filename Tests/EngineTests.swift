@@ -891,6 +891,260 @@ import Foundation
         precondition(scanned.contains(listening), "Scanner must find the open port")
         close(listener)
 
-        print("PASS: all multi-device, identity conflict, Tailscale safety, USB+Wi-Fi independence, delayed launch auto-connect, dual-wireless disconnect, companion refresh, QR pairing, and safety checks")
+        // 13. Agent bridge helpers, unusable-device reasons, and automation result files.
+        let bridgeDir = FileManager.default.temporaryDirectory.appendingPathComponent("connect-android-bridge-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: bridgeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: bridgeDir) }
+        let bridgeADB = bridgeDir.appendingPathComponent("adb")
+        let bridgeLog = bridgeDir.appendingPathComponent("history")
+        func installBridgeADB(_ body: String) throws {
+            try "".write(to: bridgeLog, atomically: true, encoding: .utf8)
+            let script = "#!/bin/sh\necho \"$*\" >> '\(bridgeLog.path)'\n" + body + "\n"
+            try script.write(to: bridgeADB, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bridgeADB.path)
+        }
+        func bridgeHistory() -> String { (try? String(contentsOf: bridgeLog, encoding: .utf8)) ?? "" }
+        func waitFor(_ predicate: @MainActor () -> Bool) async throws {
+            for _ in 0..<200 {
+                if predicate() { return }
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            fatalError("Timed out waiting for expected state")
+        }
+        func readResult(_ url: URL) -> [String: Any]? {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+
+        precondition(PairingEngine.transport(of: "R5CX123ABC") == "usb")
+        precondition(PairingEngine.transport(of: "emulator-5554") == "emulator")
+        precondition(PairingEngine.transport(of: "192.168.1.2:38222") == "wifi")
+        precondition(PairingEngine.matchesPairedDevice("adb-R5CX123-abc._adb-tls-connect._tcp", host: "192.168.1.9", guid: "adb-R5CX123"))
+        precondition(PairingEngine.matchesPairedDevice("[fe80::1]:38222", host: "fe80::1", guid: nil))
+        precondition(!PairingEngine.matchesPairedDevice("192.168.1.8:38222", host: "192.168.1.9", guid: nil))
+
+        let bridgeDefaultsSuite = "connect-android-bridge-tests-" + UUID().uuidString
+        let bridgeDefaults = UserDefaults(suiteName: bridgeDefaultsSuite)!
+        bridgeDefaults.removePersistentDomain(forName: bridgeDefaultsSuite)
+        defer { bridgeDefaults.removePersistentDomain(forName: bridgeDefaultsSuite) }
+        bridgeDefaults.set(bridgeADB.path, forKey: PairingEngine.selectedADBPathKey)
+        try installBridgeADB("echo ok")
+        precondition(PairingEngine.resolveADB(explicit: nil, defaults: bridgeDefaults) == bridgeADB.path)
+
+        // Details records plain reasons for unusable transports, and result file writes ready (owner-only).
+        try installBridgeADB("""
+        case "$*" in
+          'devices -l') printf 'List of devices attached\\nR5CX123ABC unauthorized\\nemulator-5554 device\\nstale:5555 offline\\n';;
+          'mdns services') echo 'List of discovered mdns services';;
+          '-s emulator-5554 get-state') exit 1;;
+          *) exit 7;;
+        esac
+        """)
+        let resultCancel = bridgeDir.appendingPathComponent("result-cancel.json")
+        let explained = PairingEngine(defaults: bridgeDefaults, resultURL: resultCancel)
+        explained.tailnetEnabled = false
+        explained.pollingEnabled = false
+        explained.bonjourEnabled = false
+        explained.start(adbURL: bridgeADB)
+        try await waitFor { explained.refreshCount >= 1 }
+        precondition(explained.log.contains("R5CX123ABC is listed but not usable: this Mac is not authorized"))
+        precondition(explained.log.contains("stale:5555 is listed but not usable: the phone is not responding"))
+        precondition(explained.log.contains("emulator-5554 is listed but not usable: ADB lists it as ready, but it did not answer"))
+        precondition(readResult(resultCancel)?["state"] as? String == "pending")
+        let perms = (try FileManager.default.attributesOfItem(atPath: resultCancel.path)[.posixPermissions] as? NSNumber)?.intValue
+        precondition(perms == 0o600, "Result file must be owner-only")
+        explained.stop()
+        precondition(readResult(resultCancel)?["state"] as? String == "cancelled")
+        precondition(!bridgeHistory().contains("kill-server"))
+
+        // Already-connected emulator writes ready to --result-file without disturbing transports.
+        try installBridgeADB("""
+        case "$*" in
+          'devices -l') printf 'List of devices attached\\nemulator-5554 device\\n';;
+          'mdns services') echo 'List of discovered mdns services';;
+          '-s emulator-5554 get-state') echo device;;
+          '-s emulator-5554 shell getprop ro.product.model') echo EmulatorPhone;;
+          '-s emulator-5554 shell settings get global device_name') echo TestEmu;;
+          '-s emulator-5554 shell getprop ro.serialno') echo EMUSERIAL;;
+          *) exit 7;;
+        esac
+        """)
+        let resultReady = bridgeDir.appendingPathComponent("result-ready.json")
+        let emuEngine = PairingEngine(defaults: bridgeDefaults, resultURL: resultReady)
+        emuEngine.tailnetEnabled = false
+        emuEngine.pollingEnabled = false
+        emuEngine.bonjourEnabled = false
+        emuEngine.start(adbURL: bridgeADB)
+        try await waitFor { readResult(resultReady)?["state"] as? String == "ready" }
+        precondition(readResult(resultReady)?["device"] as? String == "EmulatorPhone")
+        precondition(readResult(resultReady)?["serial"] as? String == "emulator-5554")
+        precondition(!bridgeHistory().contains("kill-server"))
+        emuEngine.stop()
+        precondition(readResult(resultReady)?["state"] as? String == "ready", "stop() after ready must not overwrite with cancelled")
+
+        // Failing ADB inventory writes failed to --result-file without touching the real ADB server.
+        try installBridgeADB("echo 'adb failed' >&2; exit 2")
+        let resultFail = bridgeDir.appendingPathComponent("result-fail.json")
+        let failEngine = PairingEngine(defaults: bridgeDefaults, resultURL: resultFail)
+        failEngine.tailnetEnabled = false
+        failEngine.pollingEnabled = false
+        failEngine.bonjourEnabled = false
+        failEngine.start(adbURL: bridgeADB)
+        try await waitFor { readResult(resultFail)?["state"] as? String == "failed" }
+        precondition((readResult(resultFail)?["message"] as? String)?.isEmpty == false)
+        failEngine.stop()
+
+        // 14. --status inventory and MCP tools.
+        let pngBytes = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")!
+        let screenPNG = bridgeDir.appendingPathComponent("screen.png")
+        try pngBytes.write(to: screenPNG)
+        let mixedInventory = """
+        case "$*" in
+          'devices -l') printf 'List of devices attached\\n192.168.1.2:38222 device\\nR5CX123ABC unauthorized\\nemulator-5554 device\\nstale:5555 offline\\n';;
+          'mdns services') echo 'List of discovered mdns services';;
+          '-s 192.168.1.2:38222 get-state') echo device;;
+          '-s 192.168.1.2:38222 shell getprop ro.product.model') echo BridgePhone;;
+          '-s 192.168.1.2:38222 shell echo hi') echo hi;;
+          '-s 192.168.1.2:38222 shell false') exit 1;;
+          '-s 192.168.1.2:38222 install -r \(bridgeADB.path)') echo Success;;
+          '-s 192.168.1.2:38222 exec-out screencap -p') cat '\(screenPNG.path)';;
+          'connect 10.0.0.9:5555') echo 'failed to connect';;
+          'connect 10.0.0.8:5555') echo "failed to connect to '10.0.0.8:5555': No route to host";;
+          *) exit 7;;
+        esac
+        """
+        try installBridgeADB(mixedInventory)
+        var bridge = AgentBridge(adbOverride: bridgeADB.path, defaults: bridgeDefaults)
+        bridge.discover = { [] }
+        let bridgeStatus = try await bridge.status()
+        precondition(bridgeStatus.ready && bridgeStatus.devices.count == 4)
+        precondition(bridgeStatus.devices[0].usable && bridgeStatus.devices[0].model == "BridgePhone" && bridgeStatus.devices[0].transport == "wifi")
+        precondition(!bridgeStatus.devices[1].usable && bridgeStatus.devices[1].reason?.contains("not authorized") == true && bridgeStatus.devices[1].transport == "usb")
+        precondition(!bridgeStatus.devices[2].usable && bridgeStatus.devices[2].reason?.contains("did not answer") == true && bridgeStatus.devices[2].transport == "emulator")
+        precondition(!bridgeStatus.devices[3].usable && bridgeStatus.devices[3].state == "offline")
+        precondition(AgentBridge.json(bridgeStatus).contains("\"serial\" : \"192.168.1.2:38222\""))
+
+        func check(_ passed: Bool, _ why: String = "", line: UInt = #line) { precondition(passed, "line \(line) \(why)") }
+        func rpc(_ method: String, _ params: [String: Any] = [:], id: Any? = 1) async -> [String: Any]? {
+            var message: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]
+            if let id { message["id"] = id }
+            return await bridge.handle(message)
+        }
+        func tool(_ name: String, _ arguments: [String: Any] = [:]) async -> (text: String, isError: Bool, content: [[String: Any]]) {
+            let result = await rpc("tools/call", ["name": name, "arguments": arguments])?["result"] as? [String: Any] ?? [:]
+            let content = result["content"] as? [[String: Any]] ?? []
+            let text = content.compactMap { $0["text"] as? String }.joined()
+            return (text, result["isError"] as? Bool ?? true, content)
+        }
+
+        let hello = await rpc("initialize", ["protocolVersion": "2025-03-26"])?["result"] as? [String: Any]
+        precondition(hello?["protocolVersion"] as? String == "2025-03-26")
+        check(await rpc("notifications/initialized", id: nil) == nil, "Notifications get no reply")
+        let listed = (await rpc("tools/list")?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
+        precondition(listed.compactMap { $0["name"] as? String } == ["status", "connect", "adb", "install", "screenshot"])
+        check((await rpc("nope")?["error"] as? [String: Any])?["code"] as? Int == -32601)
+        check(await tool("status").text.contains("BridgePhone"))
+        check(await tool("connect").text.contains("192.168.1.2:38222"), "connect reuses a device that already answers")
+        let echoed = await tool("adb", ["args": ["shell", "echo", "hi"]])
+        precondition(echoed.text == "hi\n" && !echoed.isError)
+        precondition(bridgeHistory().contains("-s 192.168.1.2:38222 shell echo hi"), "The single usable device is addressed by serial")
+        check(await tool("adb", ["args": ["shell", "false"]]).isError)
+        for refused in ["kill-server", "pair", "disconnect", "tcpip", "usb", "reconnect"] {
+            check(await tool("adb", ["args": [refused]]).isError)
+        }
+        check(await tool("adb", ["args": ["-s", "x", "kill-server"]]).isError)
+        check(await tool("adb", ["args": ["shell"]]).isError, "No interactive shell")
+        precondition(!bridgeHistory().contains("kill-server") && !bridgeHistory().contains("pair") && !bridgeHistory().contains("disconnect"))
+        check(await tool("install", ["path": bridgeADB.path]).text.hasPrefix("Installed adb on 192.168.1.2:38222"))
+        check(await tool("install", ["path": "relative.apk"]).isError)
+        let full = bridgeDir.appendingPathComponent("full.png")
+        let shot = await tool("screenshot", ["max_dimension": 0, "save_path": full.path])
+        precondition(!shot.isError && shot.content.first?["mimeType"] as? String == "image/png")
+        check(try Data(base64Encoded: shot.content.first?["data"] as? String ?? "") == Data(contentsOf: full))
+        check(await tool("screenshot").content.first?["mimeType"] as? String == "image/jpeg")
+
+        // Folded phone: two displays, one phone listed under two serials.
+        let displays = bridgeDir.appendingPathComponent("displays")
+        try """
+          DisplayDeviceInfo{"Built-in Screen": uniqueId="local:4630946722019192211", 2256 x 2504, modeId 1, renderFrameRate 60.00001, type INTERNAL, state OFF, committedState OFF, installOrientation 3}
+          DisplayDeviceInfo{"Built-in Screen": uniqueId="local:4630946379103915412", 1080 x 2520, modeId 3, renderFrameRate 60.00001, type INTERNAL, state ON, committedState ON, installOrientation 0}
+        """.write(to: displays, atomically: true, encoding: .utf8)
+        let displaysText = try String(contentsOf: displays, encoding: .utf8)
+        precondition(AgentBridge.activeDisplayID(displaysText) == "4630946379103915412")
+        try installBridgeADB("""
+        case "$*" in
+          'devices -l') printf 'List of devices attached\\n192.168.1.2:38222 device\\nadb-fold._adb-tls-connect._tcp device\\n';;
+          '-s '*' get-state') echo device;;
+          '-s '*' shell getprop ro.product.model') echo FoldPhone;;
+          '-s '*' shell getprop ro.serialno') echo SAMEPHONE;;
+          '-s 192.168.1.2:38222 exec-out screencap -p') echo '[Warning] Multiple displays were found'; cat '\(screenPNG.path)';;
+          '-s 192.168.1.2:38222 shell dumpsys display') cat '\(displays.path)';;
+          '-s 192.168.1.2:38222 exec-out screencap -p -d 4630946379103915412') cat '\(screenPNG.path)';;
+          *) exit 7;;
+        esac
+        """)
+        let foldedShot = await tool("screenshot", ["max_dimension": 0])
+        check(!foldedShot.isError && Data(base64Encoded: foldedShot.content.first?["data"] as? String ?? "") == pngBytes, "Active display is captured")
+        precondition(bridgeHistory().contains("-s 192.168.1.2:38222 exec-out screencap -p -d 4630946379103915412"), "One phone under two serials needs no serial argument")
+
+        // connect validation & Local Network permission hint.
+        try installBridgeADB(mixedInventory)
+        let wrongPort = await tool("connect", ["endpoint": "10.0.0.9:5555"])
+        precondition(wrongPort.isError && wrongPort.text.contains("not the debugging port"))
+        check(await tool("connect", ["endpoint": "not an endpoint"]).isError)
+        check(await tool("connect", ["endpoint": "10.0.0.8:5555"]).text.contains("Local Network permission"), "A blocked ADB server is named as the cause")
+
+        // Bonjour fallback prioritizes starred known devices and ignores pairing ports.
+        let starredDefaultsSuite = "connect-android-bridge-star-" + UUID().uuidString
+        let starredDefaults = UserDefaults(suiteName: starredDefaultsSuite)!
+        starredDefaults.removePersistentDomain(forName: starredDefaultsSuite)
+        defer { starredDefaults.removePersistentDomain(forName: starredDefaultsSuite) }
+        PairingEngine.saveKnownDevices([
+            .init(id: "STAR123", displayName: "StarPhone", model: "SM-F976U", hardwareSerial: "STAR123",
+                  mdnsServiceName: "adb-STAR123-abc", tailnetIP: nil, tailnetName: nil,
+                  lastEndpoint: nil, autoConnect: true, lastConnectedAt: nil)
+        ], to: starredDefaults)
+        try installBridgeADB("""
+        case "$*" in
+          'devices -l') if test -f '\(bridgeDir.path)/joined'; then printf 'List of devices attached\\n192.168.1.9:40009 device\\n'; else echo 'List of devices attached'; fi;;
+          'mdns services') echo 'List of discovered mdns services';;
+          'connect 192.168.1.9:40009') touch '\(bridgeDir.path)/joined'; echo connected;;
+          '-s 192.168.1.9:40009 get-state') echo device;;
+          '-s 192.168.1.9:40009 shell getprop ro.product.model') echo StarPhone;;
+          *) exit 7;;
+        esac
+        """)
+        var starBridge = AgentBridge(adbOverride: bridgeADB.path, defaults: starredDefaults)
+        starBridge.discover = {
+            [.init(name: "adb-x", type: "_adb-tls-pairing._tcp", endpoint: "192.168.1.8:37000", host: "192.168.1.8"),
+             .init(name: "adb-other-xyz", type: "_adb-tls-connect._tcp", endpoint: "192.168.1.8:40002", host: "192.168.1.8"),
+             .init(name: "adb-STAR123-abc", type: "_adb-tls-connect._tcp", endpoint: "192.168.1.9:40009", host: "192.168.1.9")]
+        }
+        let connectedStar = try await starBridge.connect(endpoint: nil, timeout: 5, window: false)
+        precondition(connectedStar.serial == "192.168.1.9:40009" && connectedStar.model == "StarPhone")
+        precondition(!bridgeHistory().contains("37000"), "A pairing port is never used as the debugging port")
+        precondition(!bridgeHistory().contains("40002"), "Starred known phone must be tried before other advertised phones")
+
+        // connect window fallback via --result-file (ready, cancelled, timeout).
+        try installBridgeADB("""
+        case "$*" in
+          'devices -l') echo 'List of devices attached';;
+          'mdns services') echo 'List of discovered mdns services';;
+          *) exit 7;;
+        esac
+        """)
+        check(await tool("connect", ["open_window": false]).isError)
+        check(await tool("adb", ["args": ["shell", "ls"]]).text.contains("Call connect first"))
+        bridge.openWindow = { url in
+            try "{\"state\":\"ready\",\"device\":\"WindowPhone\",\"serial\":\"192.168.1.7:40001\"}".write(to: url, atomically: true, encoding: .utf8)
+        }
+        check(await tool("connect", ["timeout_seconds": 5]).text.contains("WindowPhone"))
+        bridge.openWindow = { url in try "{\"state\":\"cancelled\"}".write(to: url, atomically: true, encoding: .utf8) }
+        check(await tool("connect", ["timeout_seconds": 5]).isError)
+        bridge.openWindow = { _ in }
+        check(await tool("connect", ["timeout_seconds": 1]).text.contains("within 1 seconds"))
+        precondition(!bridgeHistory().contains("kill-server"), "The bridge never restarts the shared server")
+
+        print("PASS: all multi-device, identity conflict, Tailscale safety, USB+Wi-Fi independence, delayed launch auto-connect, dual-wireless disconnect, companion refresh, QR pairing, automation result-file, status, MCP tools, and safety checks")
     }
 }

@@ -6,15 +6,36 @@ import DevFeedback
 #endif
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (() -> Void)?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { onTerminate?() }
 }
 
 @main
+enum Launcher {
+    static func main() {
+        // --status and --mcp never open a window; they answer on stdout and exit with their caller.
+        let arguments = CommandLine.arguments
+        if arguments.contains("--status") || arguments.contains("--mcp") {
+            Task.detached { exit(await AgentBridge.runCommandLine(arguments)) }
+            // The main run loop also carries the Bonjour browse that connect uses.
+            while true { RunLoop.main.run(mode: .default, before: .distantFuture) }
+        }
+        ConnectAndroidApp.main()
+    }
+}
+
 struct ConnectAndroidApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    private let resultURL: URL? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "--result-file"),
+              arguments.indices.contains(flag + 1), arguments[flag + 1].hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: arguments[flag + 1])
+    }()
     var body: some Scene {
         Window("Connect Android", id: "connect") {
-            ConnectionView()
+            ConnectionView(delegate: delegate, resultURL: resultURL)
                 .frame(width: 520, height: 580)
         }
         .windowResizability(.contentSize)
@@ -28,9 +49,15 @@ struct ConnectAndroidApp: App {
 }
 
 struct ConnectionView: View {
-    @StateObject private var engine = PairingEngine()
+    @StateObject private var engine: PairingEngine
+    private let delegate: AppDelegate
     @State private var showingDetails = false
     @State private var showingQR = false
+
+    init(delegate: AppDelegate, resultURL: URL?) {
+        self.delegate = delegate
+        _engine = StateObject(wrappedValue: PairingEngine(resultURL: resultURL))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,7 +68,10 @@ struct ConnectionView: View {
             footer
         }
         .tagged("connection.content", "Connection window content")
-        .task { engine.start() }
+        .task {
+            delegate.onTerminate = { [weak engine] in engine?.stop() }
+            engine.start()
+        }
         .onDisappear { engine.stop() }
         .onChange(of: engine.pairingPhase) { _, newPhase in
             if newPhase == .succeeded {
