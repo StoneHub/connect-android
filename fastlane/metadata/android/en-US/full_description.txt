@@ -2,9 +2,10 @@ Connect Android is the phone half of the Connect Android Mac app, an on-demand m
 
 What it does:
 <ul>
-<li>A Wireless ADB Quick Settings tile and a home-screen widget that turn wireless debugging on or off and show the current port</li>
+<li>A home-screen widget that reconnects wireless debugging in one tap and shows the address once the phone accepts connections</li>
+<li>A Wireless ADB Quick Settings tile that turns wireless debugging on or off and shows the current port</li>
 <li>Copy the adb connect command for the phone's current address</li>
-<li>Stay connected: Android turns wireless debugging off whenever Wi-Fi drops. With this on, the app turns it back on when Wi-Fi returns and after a restart. It uses a one-shot network callback and a settings content trigger, so nothing runs in between.</li>
+<li>Stay connected: wireless debugging can stop when Wi-Fi drops or changes. With this on, a short check about every 15 minutes on Wi-Fi starts it again if nothing answers. It also works after a restart.</li>
 <li>Keep computer approvals from expiring: stops Android from forgetting a paired computer after 7 days of disuse, which otherwise forces a new QR scan</li>
 </ul>
 

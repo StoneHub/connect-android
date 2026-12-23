@@ -12,11 +12,14 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Android turns wireless debugging off whenever Wi-Fi drops. With keep-alive
- * on, [AdbSettingWatcher] notices the setting flip while Wi-Fi is gone and
+ * Keeps wireless debugging reachable across Wi-Fi changes, in two ways because
+ * Android changed. Android 17 leaves the switch on when Wi-Fi drops, but its
+ * service can stay stopped afterwards; [StayConnectedJob] looks for that.
+ * Earlier versions turn the switch off whenever Wi-Fi drops. For those,
+ * [AdbSettingWatcher] notices the setting flip while Wi-Fi is gone and
  * arms a one-shot PendingIntent network callback. When Wi-Fi returns the
- * system wakes [WifiReceiver], which turns wireless debugging back on. Nothing
- * runs in between, and ConnectivityService releases the callback after it
+ * system wakes [WifiReceiver], which turns wireless debugging back on.
+ * ConnectivityService releases the callback after it
  * fires, so it never repeats while Wi-Fi stays up. Turning debugging off by
  * hand while on Wi-Fi is respected.
  */
@@ -33,9 +36,11 @@ object KeepAlive {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_ON, on) }
         if (on) {
             AdbSettingWatcher.schedule(context)
+            StayConnectedJob.schedule(context)
             if (!enableIfPossible(context) && !onWifi(context)) arm(context)
         } else {
             unregister(context)
+            StayConnectedJob.cancel(context)
         }
     }
 
@@ -43,6 +48,7 @@ object KeepAlive {
     fun rearm(context: Context) {
         if (!isOn(context)) return
         AdbSettingWatcher.schedule(context)
+        StayConnectedJob.schedule(context)
         if (!enableIfPossible(context) && !onWifi(context)) arm(context)
     }
 
@@ -53,10 +59,12 @@ object KeepAlive {
 
     fun enableIfPossible(context: Context): Boolean {
         val debugging = WirelessDebugging(context)
-        if (!isOn(context) || debugging.isOn()) return false
-        if (!debugging.canWriteSecureSettings() || !debugging.developerOptionsOn()) return false
-        if (!onWifi(context)) return false
+        if (!isOn(context) || debugging.isOn() || Reconnect.inProgress || !canEnable(context)) return false
         return debugging.setOn(true).also { if (it) Surfaces.refreshAll(context) }
+    }
+
+    fun canEnable(context: Context): Boolean = WirelessDebugging(context).let {
+        it.canWriteSecureSettings() && it.developerOptionsOn() && onWifi(context)
     }
 
     @Suppress("DEPRECATION")

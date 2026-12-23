@@ -25,28 +25,14 @@ object Surfaces {
     fun widgetIds(context: Context): IntArray = AppWidgetManager.getInstance(context)
         .getAppWidgetIds(ComponentName(context, DebugWidgetProvider::class.java))
 
-    /**
-     * Toggles wireless debugging. When turning it on, waits briefly for adbd to
-     * advertise its port, then refreshes every surface with the endpoint.
-     */
-    fun toggle(context: Context, onDone: (() -> Unit)? = null) {
-        val debugging = WirelessDebugging(context)
-        val turnOn = !debugging.isOn()
-        val finder = PortFinder(context)
-        if (!debugging.setOn(turnOn)) {
-            refreshAll(context)
-            onDone?.invoke()
-            return
-        }
-        if (!turnOn) finder.clearCache()
+    /** Plain on/off for the tile and setup screen. Turning on waits for the service to answer. */
+    fun toggle(context: Context, onDone: () -> Unit = {}) {
+        if (WirelessDebugging(context).isOn()) turnOff(context, onDone) else Reconnect.start(context, onDone)
+    }
+
+    fun turnOff(context: Context, onDone: () -> Unit = {}) {
+        if (WirelessDebugging(context).setOn(false)) PortFinder(context).clearCache()
         refreshAll(context)
-        if (turnOn) {
-            finder.findAsync {
-                refreshAll(context)
-                onDone?.invoke()
-            }
-        } else {
-            onDone?.invoke()
-        }
+        onDone()
     }
 }

@@ -70,9 +70,16 @@ With one usable device (including one phone listed under two serials), the tools
 
 The `android/` folder holds the Connect Android phone app (Android 11+). It adds:
 
-- A **Wireless ADB** Quick Settings tile and a home-screen widget that turn wireless debugging on or off and show the current port.
-- **Stay connected**: Android turns wireless debugging off whenever Wi-Fi drops. With this on, the phone turns it back on when Wi-Fi returns and after a restart. It uses a one-shot network callback and a settings content trigger, so nothing runs in between.
+- A home-screen widget that **reconnects in one tap**: off, a short wait, on, then it shows the address once the phone really accepts connections. Its power button turns wireless debugging off.
+- A **Wireless ADB** Quick Settings tile that turns wireless debugging on or off and shows the current port.
+- **Stay connected**: brings wireless debugging back after Wi-Fi changes and after a restart. See below.
 - **Keep computer approvals from expiring**: stops Android from forgetting this Mac after 7 days of disuse, which otherwise forces a new QR scan.
+
+### Why a phone that says "on" can refuse to connect
+
+Android starts its debugging service (`adbd`) only when the wireless debugging switch changes from off to on. On Android 17 the switch stays on when Wi-Fi drops, so if the service stops, the phone still says "on" while every computer gets "connection refused". Turning the switch off and on is what starts it again. The widget does that in one tap. Its label comes from the last check, so it can still say **Ready to connect** just after the service stops; once a check finds nothing listening, it says **Not answering**.
+
+With **Stay connected** on, Android runs a short check about every 15 minutes while the phone is on Wi-Fi, and reconnects only if nothing answers on the phone's own port. A check that came due while Wi-Fi was away runs after Wi-Fi returns. Android can delay these checks while the phone sits idle. On versions that turn the switch off when Wi-Fi drops, a one-shot network callback turns it back on instead. Turning debugging off by hand is respected.
 
 Toggling wireless debugging needs `WRITE_SECURE_SETTINGS`, which only adb can grant. When the phone app is installed and not yet allowed, the Mac app shows **Allow Phone Controls** after connecting; one click runs the grant over the existing connection. The grant survives app updates and is removed on uninstall. You can also run it yourself:
 
@@ -84,7 +91,10 @@ Build and install the phone app:
 
 ```sh
 cd android && ./gradlew installDebug
+adb shell pm grant com.monroestone.connectandroid.dev android.permission.WRITE_SECURE_SETTINGS
 ```
+
+A debug build installs as **Connect Android (test)**, beside the release. The Mac app's **Allow Phone Controls** button only covers the release, so grant the test build yourself. Use one app's Stay connected at a time.
 
 | App | Widget | Quick Settings |
 |---|---|---|

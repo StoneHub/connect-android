@@ -41,6 +41,48 @@ class DebugStateTest {
         )
     }
 
+    private fun on(endpoint: Endpoint? = null, onWifi: Boolean = true, reconnecting: Boolean = false, lookupFailed: Boolean = false) =
+        DebugState.from(
+            canWriteSecureSettings = true,
+            developerOptionsOn = true,
+            wirelessDebuggingOn = true,
+            endpoint = endpoint,
+            onWifi = onWifi,
+            reconnecting = reconnecting,
+            lookupFailed = lookupFailed,
+        )
+
+    @Test
+    fun shouldNotClaimReady_whenSwitchIsOnButNothingAnswers() {
+        assertEquals(DebugState.NotAnswering, on(lookupFailed = true))
+        assertTrue(DebugState.NotAnswering.isOn)
+    }
+
+    @Test
+    fun shouldKeepFindingPort_untilALookupHasFinished() {
+        assertEquals(DebugState.On(null), on(lookupFailed = false))
+    }
+
+    @Test
+    fun shouldWaitForWifi_ratherThanReportAFault() {
+        assertEquals(DebugState.WaitingForWifi, on(onWifi = false, lookupFailed = true))
+    }
+
+    @Test
+    fun shouldShowReconnecting_throughBothHalvesOfTheCycle() {
+        assertEquals(DebugState.Reconnecting, on(endpoint = Endpoint("192.168.50.244", 45187), reconnecting = true))
+        assertEquals(
+            DebugState.Reconnecting,
+            DebugState.from(
+                canWriteSecureSettings = true,
+                developerOptionsOn = true,
+                wirelessDebuggingOn = false,
+                endpoint = null,
+                reconnecting = true,
+            ),
+        )
+    }
+
     @Test
     fun shouldBuildConnectCommand() {
         assertEquals("adb connect 192.168.50.239:37001", Endpoint("192.168.50.239", 37001).connectCommand)

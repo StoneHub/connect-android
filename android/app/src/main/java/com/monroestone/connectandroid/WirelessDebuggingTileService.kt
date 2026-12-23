@@ -16,10 +16,9 @@ class WirelessDebuggingTileService : TileService() {
         super.onStartListening()
         listening = true
         val debugging = WirelessDebugging(this)
-        val finder = PortFinder(this)
-        render(debugging.state(finder.cachedEndpoint()))
+        render(debugging.state())
         if (debugging.isOn()) {
-            finder.findAsync { endpoint -> if (listening) render(debugging.state(endpoint)) }
+            PortFinder(this).findAsync { if (listening) render(debugging.state()) }
         }
     }
 
@@ -39,8 +38,12 @@ class WirelessDebuggingTileService : TileService() {
                     state = Tile.STATE_UNAVAILABLE
                     updateTile()
                 }
-                Surfaces.toggle(this) {
-                    if (listening) render(debugging.state(PortFinder(this).cachedEndpoint()))
+                val done = { if (listening) render(debugging.state()) }
+                // Turning off a service that is not answering would only cost a second tap.
+                if (debugging.state() == DebugState.NotAnswering) {
+                    Reconnect.start(this, done)
+                } else {
+                    Surfaces.toggle(this, done)
                 }
             }
         }
@@ -62,17 +65,17 @@ class WirelessDebuggingTileService : TileService() {
     private fun render(state: DebugState) {
         val tile = qsTile ?: return
         val text = StateText(this)
-        tile.state = if (state.isOn) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = when {
+            state == DebugState.Reconnecting -> Tile.STATE_UNAVAILABLE
+            state.isOn -> Tile.STATE_ACTIVE
+            else -> Tile.STATE_INACTIVE
+        }
         tile.label = getString(R.string.tile_label)
         tile.subtitle = text.short(state)
         tile.stateDescription = text.short(state)
         tile.icon = Icon.createWithResource(
             this,
-            if (state is DebugState.NeedsPermission || state is DebugState.DeveloperOptionsOff) {
-                R.drawable.ic_adb_locked
-            } else {
-                R.drawable.ic_adb_wifi
-            },
+            if (state.needsSetup) R.drawable.ic_adb_locked else R.drawable.ic_adb_wifi,
         )
         tile.updateTile()
     }

@@ -15,7 +15,7 @@ import android.content.Context
 class AdbSettingWatcher : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (!WirelessDebugging(this).isOn()) {
+        if (!WirelessDebugging(this).isOn() && !Reconnect.inProgress) {
             PortFinder(this).clearCache()
             KeepAlive.onDebuggingTurnedOff(this)
         }
