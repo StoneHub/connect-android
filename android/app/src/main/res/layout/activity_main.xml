@@ -64,15 +64,24 @@
                         android:textAppearance="?attr/textAppearanceBodyMedium"
                         android:textIsSelectable="true" />
 
-                    <LinearLayout
+                    <Button
+                        android:id="@+id/reconnectButton"
+                        style="?attr/materialButtonStyle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
+                        android:text="@string/action_reconnect"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
                         android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/toggleButton"
-                            style="?attr/materialButtonStyle"
+                            style="?attr/materialButtonOutlinedStyle"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"

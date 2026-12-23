@@ -5,6 +5,9 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.util.SizeF
+import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 
@@ -26,65 +29,107 @@ class DebugWidgetProvider : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(context)
             render(context, manager, ids)
             val debugging = WirelessDebugging(context)
-            if (debugging.isOn() && PortFinder(context).cachedEndpoint() == null) {
-                PortFinder(context).findAsync { endpoint ->
-                    if (endpoint != null) render(context, manager, ids)
-                }
+            if (debugging.isOn() && !Reconnect.inProgress && PortFinder(context).cachedEndpoint() == null) {
+                PortFinder(context).findAsync { render(context, manager, ids) }
             }
         }
 
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
-            val state = WirelessDebugging(context).state(PortFinder(context).cachedEndpoint())
+            val state = WirelessDebugging(context).state()
+            val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Two cells only fit the reconnect button; the tile and the app still turn debugging off.
+                RemoteViews(
+                    mapOf(
+                        SizeF(110f, 40f) to build(context, state, roomForOff = false),
+                        SizeF(FULL_WIDTH_DP, 40f) to build(context, state, roomForOff = true),
+                    ),
+                )
+            } else {
+                build(context, state, roomForOff = true)
+            }
+            manager.updateAppWidget(ids, views)
+        }
+
+        private fun build(context: Context, state: DebugState, roomForOff: Boolean): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_debug)
-            val on = state.isOn
-            val foreground = ContextCompat.getColor(context, if (on) R.color.on_accent else R.color.on_surface)
+            // Blue means a computer can connect now, not only that the switch is on.
+            val ready = state is DebugState.On
+            val foreground = ContextCompat.getColor(context, if (ready) R.color.on_accent else R.color.on_surface)
             val secondary = ContextCompat.getColor(
                 context,
-                if (on) R.color.on_accent_secondary else R.color.on_surface_secondary,
+                if (ready) R.color.on_accent_secondary else R.color.on_surface_secondary,
             )
-            val text = StateText(context)
+            val title = context.getString(title(state))
+            val detail = detail(context, state)
             views.setInt(
                 R.id.widgetRoot,
                 "setBackgroundResource",
-                if (on) R.drawable.widget_background_on else R.drawable.widget_background,
+                if (ready) R.drawable.widget_background_on else R.drawable.widget_background,
             )
             views.setImageViewResource(
                 R.id.widgetIcon,
-                if (on || state == DebugState.Off) R.drawable.ic_adb_wifi else R.drawable.ic_adb_locked,
+                if (state.needsSetup) R.drawable.ic_adb_locked else R.drawable.ic_adb_wifi,
             )
             views.setInt(R.id.widgetIcon, "setColorFilter", foreground)
-            views.setTextViewText(
-                R.id.widgetTitle,
-                context.getString(if (on) R.string.widget_title_on else R.string.widget_title_off),
-            )
+            views.setTextViewText(R.id.widgetTitle, title)
             views.setTextColor(R.id.widgetTitle, foreground)
-            views.setTextViewText(
-                R.id.widgetDetail,
-                if (state == DebugState.Off) context.getString(R.string.widget_detail_off) else text.detail(state),
-            )
+            views.setTextViewText(R.id.widgetDetail, detail)
             views.setTextColor(R.id.widgetDetail, secondary)
+
+            val canControl = WirelessDebugging(context).canWriteSecureSettings() && !state.needsSetup
             views.setContentDescription(
                 R.id.widgetRoot,
-                context.getString(R.string.widget_content_description, text.detail(state)),
+                context.getString(
+                    if (canControl) R.string.widget_content_description else R.string.widget_content_description_setup,
+                    title,
+                    detail,
+                ),
             )
-            val debugging = WirelessDebugging(context)
-            val canToggle = debugging.canWriteSecureSettings() && state != DebugState.DeveloperOptionsOff
-            val tap = when {
-                !canToggle -> PendingIntent.getActivity(
-                    context,
-                    0,
-                    Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                else -> PendingIntent.getBroadcast(
-                    context,
-                    0,
-                    Intent(context, ToggleReceiver::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            views.setOnClickPendingIntent(R.id.widgetRoot, tap)
-            manager.updateAppWidget(ids, views)
+            views.setOnClickPendingIntent(
+                R.id.widgetRoot,
+                if (canControl) {
+                    broadcast(context, ToggleReceiver.ACTION_RECONNECT)
+                } else {
+                    PendingIntent.getActivity(
+                        context,
+                        0,
+                        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                },
+            )
+            views.setViewVisibility(
+                R.id.widgetOff,
+                if (roomForOff && canControl && state.isOn) View.VISIBLE else View.GONE,
+            )
+            views.setInt(R.id.widgetOff, "setColorFilter", foreground)
+            views.setOnClickPendingIntent(R.id.widgetOff, broadcast(context, ToggleReceiver.ACTION_TURN_OFF))
+            return views
         }
+
+        private fun title(state: DebugState): Int = when (state) {
+            is DebugState.On -> if (state.endpoint != null) R.string.widget_title_ready else R.string.widget_title_on
+            DebugState.Reconnecting -> R.string.state_reconnecting
+            DebugState.NotAnswering -> R.string.state_not_answering
+            DebugState.WaitingForWifi -> R.string.widget_title_on
+            else -> R.string.widget_title_off
+        }
+
+        private fun detail(context: Context, state: DebugState): String = when (state) {
+            is DebugState.On -> state.endpoint?.address ?: context.getString(R.string.widget_detail_finding_port)
+            DebugState.Off -> context.getString(R.string.widget_detail_off)
+            DebugState.Reconnecting -> context.getString(R.string.widget_detail_reconnecting)
+            DebugState.NotAnswering -> context.getString(R.string.widget_detail_not_answering)
+            else -> StateText(context).short(state)
+        }
+
+        private fun broadcast(context: Context, action: String): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            0,
+            Intent(context, ToggleReceiver::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        private const val FULL_WIDTH_DP = 180f
     }
 }

@@ -7,22 +7,34 @@
     <string name="state_on">On</string>
     <string name="state_on_port">On · port %1$d</string>
     <string name="state_on_finding_port">On · finding port…</string>
+    <string name="state_reconnecting">Reconnecting…</string>
+    <string name="state_not_answering">Not answering</string>
+    <string name="state_waiting_for_wifi">Waiting for Wi-Fi</string>
+    <string name="widget_title_ready">Ready to connect</string>
     <string name="widget_title_on">Debugging on</string>
     <string name="widget_title_off">Debugging off</string>
     <string name="widget_detail_off">Tap to turn on</string>
+    <string name="widget_detail_finding_port">Finding port…</string>
+    <string name="widget_detail_reconnecting">Off and on again</string>
+    <string name="widget_detail_not_answering">Tap to reconnect</string>
+    <string name="widget_turn_off">Turn off wireless debugging</string>
     <string name="widget_preview_detail">100.118.0.1:41234</string>
-    <string name="widget_description">Tap to turn wireless debugging on or off and see the address your Mac connects to.</string>
-    <string name="widget_content_description">Wireless debugging, %1$s. Double tap to switch.</string>
+    <string name="widget_description">Tap to reconnect wireless debugging and see the address your Mac connects to.</string>
+    <string name="widget_content_description">Wireless debugging: %1$s, %2$s. Double tap to reconnect.</string>
+    <string name="widget_content_description_setup">Wireless debugging: %1$s, %2$s. Double tap to finish setup.</string>
 
     <string name="main_title">Connect Android</string>
     <string name="main_subtitle">Wireless debugging from Quick Settings, your home screen, and the Connect Android Mac app.</string>
     <string name="main_state_on">Wireless debugging is on</string>
     <string name="main_state_off">Wireless debugging is off</string>
     <string name="main_state_dev_off">Developer options is off</string>
+    <string name="main_state_not_answering">On, but not answering</string>
+    <string name="main_detail_not_answering">Android\'s debugging service has stopped, so no computer can connect. Reconnect starts it again.</string>
     <string name="main_detail_off">Turn it on here, from the tile, or from the widget.</string>
     <string name="main_detail_needs_permission">Finish the one-time Mac setup below to control it from this phone.</string>
     <string name="main_detail_dev_off">Wireless debugging lives in Developer options. Turn that on first.</string>
     <string name="action_turn_on">Turn on</string>
+    <string name="action_reconnect">Reconnect</string>
     <string name="action_turn_off">Turn off</string>
     <string name="action_copy_connect">Copy adb connect</string>
     <string name="copied">Copied</string>
@@ -39,8 +51,8 @@
     <string name="action_open_dev_options">Open Developer options</string>
 
     <string name="keep_alive_title">Stay connected</string>
-    <string name="keep_alive_switch">Turn back on when Wi-Fi reconnects</string>
-    <string name="keep_alive_body">Android turns wireless debugging off whenever Wi-Fi drops. This turns it back on when Wi-Fi returns and after a restart, and nothing runs in between. On a new network, tick "Always allow on this network" once.</string>
+    <string name="keep_alive_switch">Reconnect by itself after Wi-Fi changes</string>
+    <string name="keep_alive_body">Wireless debugging can stop when Wi-Fi drops or changes. This starts it again, usually within 15 minutes; the widget does it right away. On a new network, tick "Always allow on this network" once.</string>
     <string name="no_expiry_switch">Keep computer approvals from expiring</string>
     <string name="no_expiry_body">Android forgets a paired computer after 7 days of disuse, which forces a new QR scan.</string>
 

@@ -16,10 +16,23 @@ sealed interface DebugState {
 
     data object Off : DebugState
 
-    /** [endpoint] is null while the port is still being discovered or when not on a network. */
+    /** Off, a short wait, then on again: the only thing that restarts a stopped service. */
+    data object Reconnecting : DebugState
+
+    /** [endpoint] is null while the port is still being discovered. */
     data class On(val endpoint: Endpoint?) : DebugState
 
-    val isOn: Boolean get() = this is On
+    /** The switch says on, but nothing is listening, so no computer can connect. */
+    data object NotAnswering : DebugState
+
+    /** On, with no Wi-Fi to serve. Android starts listening when Wi-Fi returns. */
+    data object WaitingForWifi : DebugState
+
+    /** Whether Android's wireless-debugging switch is on, whatever is behind it. */
+    val isOn: Boolean get() = this is On || this == NotAnswering || this == WaitingForWifi
+
+    /** Nothing further to do in this app until setup is finished. */
+    val needsSetup: Boolean get() = this == NeedsPermission || this == DeveloperOptionsOff
 
     companion object {
         fun from(
@@ -27,8 +40,14 @@ sealed interface DebugState {
             developerOptionsOn: Boolean,
             wirelessDebuggingOn: Boolean,
             endpoint: Endpoint?,
+            onWifi: Boolean = true,
+            reconnecting: Boolean = false,
+            lookupFailed: Boolean = false,
         ): DebugState = when {
             !developerOptionsOn -> DeveloperOptionsOff
+            reconnecting -> Reconnecting
+            wirelessDebuggingOn && !onWifi -> WaitingForWifi
+            wirelessDebuggingOn && endpoint == null && lookupFailed -> NotAnswering
             wirelessDebuggingOn -> On(endpoint)
             !canWriteSecureSettings -> NeedsPermission
             else -> Off

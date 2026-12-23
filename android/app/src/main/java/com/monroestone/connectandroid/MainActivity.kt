@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stateTitle: TextView
     private lateinit var stateDetail: TextView
     private lateinit var toggleButton: Button
+    private lateinit var reconnectButton: Button
     private lateinit var copyButton: Button
     private lateinit var permissionCard: View
     private lateinit var grantCommand: TextView
@@ -71,6 +72,7 @@ class MainActivity : AppCompatActivity() {
         stateTitle = findViewById(R.id.stateTitle)
         stateDetail = findViewById(R.id.stateDetail)
         toggleButton = findViewById(R.id.toggleButton)
+        reconnectButton = findViewById(R.id.reconnectButton)
         copyButton = findViewById(R.id.copyButton)
         permissionCard = findViewById(R.id.permissionCard)
         grantCommand = findViewById(R.id.grantCommand)
@@ -89,6 +91,10 @@ class MainActivity : AppCompatActivity() {
         toggleButton.setOnClickListener {
             toggleButton.isEnabled = false
             Surfaces.toggle(this) { refresh(lookUpPort = false) }
+            refresh(lookUpPort = false)
+        }
+        reconnectButton.setOnClickListener {
+            Reconnect.start(this) { refresh(lookUpPort = false) }
             refresh(lookUpPort = false)
         }
         copyButton.setOnClickListener {
@@ -120,22 +126,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refresh(lookUpPort: Boolean) {
-        endpoint = if (debugging.isOn()) finder.cachedEndpoint() else null
-        render(debugging.state(endpoint))
-        if (lookUpPort && debugging.isOn()) {
-            finder.findAsync { found ->
-                if (isDestroyed) return@findAsync
-                endpoint = found
-                render(debugging.state(found))
-            }
+        if (isDestroyed) return
+        render(debugging.state())
+        if (lookUpPort && debugging.isOn() && !Reconnect.inProgress) {
+            finder.findAsync { if (!isDestroyed) render(debugging.state()) }
         }
     }
 
     private fun render(state: DebugState) {
         val canWrite = debugging.canWriteSecureSettings()
+        endpoint = (state as? DebugState.On)?.endpoint
         stateTitle.text = getString(
             when (state) {
                 is DebugState.On -> R.string.main_state_on
+                DebugState.WaitingForWifi -> R.string.main_state_on
+                DebugState.Reconnecting -> R.string.state_reconnecting
+                DebugState.NotAnswering -> R.string.main_state_not_answering
                 DebugState.Off -> R.string.main_state_off
                 DebugState.NeedsPermission -> R.string.main_state_off
                 DebugState.DeveloperOptionsOff -> R.string.main_state_dev_off
@@ -143,14 +149,20 @@ class MainActivity : AppCompatActivity() {
         )
         stateDetail.text = when (state) {
             is DebugState.On -> state.endpoint?.connectCommand ?: getString(R.string.state_on_finding_port)
+            DebugState.WaitingForWifi -> getString(R.string.state_waiting_for_wifi)
+            DebugState.Reconnecting -> getString(R.string.widget_detail_reconnecting)
+            DebugState.NotAnswering -> getString(R.string.main_detail_not_answering)
             DebugState.Off -> getString(R.string.main_detail_off)
             DebugState.NeedsPermission -> getString(R.string.main_detail_needs_permission)
             DebugState.DeveloperOptionsOff -> getString(R.string.main_detail_dev_off)
         }
-        stateDetail.typeface = if ((state as? DebugState.On)?.endpoint != null) Typeface.MONOSPACE else Typeface.DEFAULT
-        toggleButton.isEnabled = canWrite && state != DebugState.DeveloperOptionsOff
+        stateDetail.typeface = if (endpoint != null) Typeface.MONOSPACE else Typeface.DEFAULT
+        val canControl = canWrite && !state.needsSetup && state != DebugState.Reconnecting
+        toggleButton.isEnabled = canControl
+        reconnectButton.isEnabled = canControl
+        reconnectButton.visibility = if (state.isOn || state == DebugState.Reconnecting) View.VISIBLE else View.GONE
         toggleButton.text = getString(if (state.isOn) R.string.action_turn_off else R.string.action_turn_on)
-        copyButton.visibility = if ((state as? DebugState.On)?.endpoint != null) View.VISIBLE else View.GONE
+        copyButton.visibility = if (endpoint != null) View.VISIBLE else View.GONE
         permissionCard.visibility = if (canWrite) View.GONE else View.VISIBLE
         devOptionsCard.visibility = if (state == DebugState.DeveloperOptionsOff) View.VISIBLE else View.GONE
         keepAliveSwitch.isEnabled = canWrite

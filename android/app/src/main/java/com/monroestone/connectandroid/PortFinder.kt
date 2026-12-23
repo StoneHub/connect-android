@@ -6,10 +6,14 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,47 +33,93 @@ class PortFinder(context: Context) {
     }
 
     fun clearCache() {
-        prefs.edit { remove(KEY_PORT) }
+        prefs.edit {
+            remove(KEY_PORT)
+            remove(KEY_MISSED)
+        }
     }
+
+    /** True once a lookup has finished without finding the service; false again when one succeeds. */
+    fun lastLookupFailed(): Boolean = prefs.getBoolean(KEY_MISSED, false)
+
+    /**
+     * Whether a miss is good evidence that the service stopped. False until a
+     * lookup has worked on this phone, and after a reconnect did not help, so
+     * the background check never cycles debugging over and over.
+     */
+    fun mayReconnectUnasked(): Boolean = prefs.getBoolean(KEY_RELIABLE, false)
 
     /** Looks up the port off the main thread and reports on the main thread. */
     fun findAsync(onResult: (Endpoint?) -> Unit) {
         val main = Handler(Looper.getMainLooper())
         executor.execute {
-            val port = runCatching { discoverPort(DISCOVERY_TIMEOUT_MS) }.getOrNull()
-            if (port != null) prefs.edit { putInt(KEY_PORT, port) }
-            val endpoint = EndpointChooser.choose(localAddresses(), port)
+            val endpoint = find()
             main.post { onResult(endpoint) }
         }
     }
 
+    /**
+     * Blocks until this phone's service answers, or [timeoutMs] passes. One
+     * lookup at a time, so an older miss cannot overwrite a newer result.
+     */
+    fun find(timeoutMs: Long = DISCOVERY_TIMEOUT_MS): Endpoint? = synchronized(lookupLock) {
+        val cached = prefs.getInt(KEY_PORT, 0).takeIf { it > 0 && answers(it) }
+        val port = cached ?: runCatching { discoverPort(timeoutMs) }.getOrNull()
+        prefs.edit {
+            if (port != null) {
+                putInt(KEY_PORT, port)
+                putBoolean(KEY_RELIABLE, true)
+            } else {
+                remove(KEY_PORT)
+            }
+            putBoolean(KEY_MISSED, port == null)
+        }
+        EndpointChooser.choose(localAddresses(), port)
+    }
+
+    fun reconnectDidNotHelp() {
+        prefs.edit { putBoolean(KEY_RELIABLE, false) }
+    }
+
+    /** An mDNS record can outlive the service, so make sure something accepts connections. */
+    private fun answers(port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), CONNECT_TIMEOUT_MS) }
+    }.isSuccess
+
     private fun discoverPort(timeoutMs: Long): Int? {
         val nsd = appContext.getSystemService(NsdManager::class.java) ?: return null
         val own = allLocalAddresses()
-        val found = ArrayList<NsdServiceInfo>()
-        val done = CountDownLatch(1)
+        val found = LinkedBlockingQueue<NsdServiceInfo>()
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(info: NsdServiceInfo) {
-                synchronized(found) { found += info }
+                found += info
             }
             override fun onServiceLost(info: NsdServiceInfo) = Unit
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
-            override fun onStartDiscoveryFailed(type: String, code: Int) = done.countDown()
+            override fun onStartDiscoveryFailed(type: String, code: Int) = Unit
             override fun onStopDiscoveryFailed(type: String, code: Int) = Unit
         }
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
         nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        done.await(timeoutMs, TimeUnit.MILLISECONDS)
-        runCatching { nsd.stopServiceDiscovery(listener) }
-        val candidates = synchronized(found) { found.toList() }
-        // Resolve one at a time: NsdManager rejects overlapping resolves on older releases.
-        for (candidate in candidates) {
-            val resolved = resolve(nsd, candidate) ?: continue
-            @Suppress("DEPRECATION")
-            val host = resolved.host?.hostAddress ?: continue
-            if (host.substringBefore('%') in own) return resolved.port
+        try {
+            // Resolve one at a time: NsdManager rejects overlapping resolves on older releases.
+            while (true) {
+                val left = deadline - SystemClock.elapsedRealtime()
+                val candidate = found.poll(maxOf(left, 0), TimeUnit.MILLISECONDS) ?: return null
+                val resolved = resolve(nsd, candidate)
+                @Suppress("DEPRECATION")
+                val host = resolved?.host?.hostAddress?.substringBefore('%')
+                if (resolved != null && host in own) {
+                    if (answers(resolved.port)) return resolved.port
+                    // Probably the previous port, still advertised. Ask again shortly.
+                    Thread.sleep(RETRY_MS)
+                    found += candidate
+                }
+            }
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(listener) }
         }
-        return null
     }
 
     @Suppress("DEPRECATION")
@@ -109,8 +159,13 @@ class PortFinder(context: Context) {
     companion object {
         private const val SERVICE_TYPE = "_adb-tls-connect._tcp"
         private const val KEY_PORT = "port"
+        private const val KEY_MISSED = "missed"
+        private const val KEY_RELIABLE = "reliable"
         private const val DISCOVERY_TIMEOUT_MS = 2_500L
         private const val RESOLVE_TIMEOUT_MS = 2_000L
+        private const val CONNECT_TIMEOUT_MS = 500
+        private const val RETRY_MS = 300L
+        private val lookupLock = Any()
         private val executor = Executors.newSingleThreadExecutor()
     }
 }

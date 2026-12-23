@@ -9,6 +9,9 @@ class StateText(private val context: Context) {
         DebugState.NeedsPermission -> context.getString(R.string.state_needs_permission)
         DebugState.DeveloperOptionsOff -> context.getString(R.string.state_dev_options_off)
         DebugState.Off -> context.getString(R.string.state_off)
+        DebugState.Reconnecting -> context.getString(R.string.state_reconnecting)
+        DebugState.NotAnswering -> context.getString(R.string.state_not_answering)
+        DebugState.WaitingForWifi -> context.getString(R.string.state_waiting_for_wifi)
         is DebugState.On -> state.endpoint?.let { context.getString(R.string.state_on_port, it.port) }
             ?: context.getString(R.string.state_on)
     }

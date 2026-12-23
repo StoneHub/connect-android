@@ -44,12 +44,18 @@ class WirelessDebugging(context: Context) {
             .getOrDefault(false)
     }
 
-    fun state(endpoint: Endpoint?): DebugState = DebugState.from(
-        canWriteSecureSettings = canWriteSecureSettings(),
-        developerOptionsOn = developerOptionsOn(),
-        wirelessDebuggingOn = isOn(),
-        endpoint = endpoint,
-    )
+    /** What to show now, from the switch and the last port lookup. */
+    fun state(): DebugState = PortFinder(appContext).let { finder ->
+        DebugState.from(
+            canWriteSecureSettings = canWriteSecureSettings(),
+            developerOptionsOn = developerOptionsOn(),
+            wirelessDebuggingOn = isOn(),
+            endpoint = finder.cachedEndpoint(),
+            onWifi = KeepAlive.onWifi(appContext),
+            reconnecting = Reconnect.inProgress,
+            lookupFailed = finder.lastLookupFailed(),
+        )
+    }
 
     companion object {
         const val ADB_WIFI_ENABLED = "adb_wifi_enabled"
