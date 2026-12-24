@@ -1,0 +1,5 @@
+One tap on the widget now reconnects: it turns wireless debugging off and back on, then shows when the phone is ready.
+
+- New option: reconnect by itself after Wi-Fi changes
+- The widget and tile say when wireless debugging is on but not answering
+- Separate button on the widget to turn wireless debugging off
