@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -28,13 +27,6 @@
                 android:text="@string/main_title"
                 android:textAppearance="?attr/textAppearanceHeadlineMedium" />
 
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="@string/main_subtitle"
-                android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="?android:attr/textColorSecondary" />
 
             <!-- Status -->
             <com.google.android.material.card.MaterialCardView
@@ -184,13 +176,6 @@
                         android:layout_marginTop="8dp"
                         android:text="@string/action_copy_command" />
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/permission_note"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?android:attr/textColorSecondary" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -236,29 +221,30 @@
                 android:textColor="?android:attr/textColorSecondary" />
 
             <!-- Shortcuts -->
-            <TextView
+
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="22dp"
-                android:accessibilityHeading="true"
-                android:text="@string/shortcuts_title"
-                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/addTileButton"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/action_add_tile"
-                app:icon="@drawable/ic_adb_wifi" />
+                <Button
+                    android:id="@+id/addTileButton"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/action_add_tile" />
 
-            <Button
-                android:id="@+id/addWidgetButton"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/action_add_widget" />
+                <Button
+                    android:id="@+id/addWidgetButton"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:text="@string/action_add_widget" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/addStatus"

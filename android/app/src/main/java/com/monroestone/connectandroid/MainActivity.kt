@@ -152,10 +152,10 @@ class MainActivity : AppCompatActivity() {
             DebugState.WaitingForWifi -> getString(R.string.state_waiting_for_wifi)
             DebugState.Reconnecting -> getString(R.string.widget_detail_reconnecting)
             DebugState.NotAnswering -> getString(R.string.main_detail_not_answering)
-            DebugState.Off -> getString(R.string.main_detail_off)
-            DebugState.NeedsPermission -> getString(R.string.main_detail_needs_permission)
-            DebugState.DeveloperOptionsOff -> getString(R.string.main_detail_dev_off)
+            // The title says it all, or a setup card below does.
+            DebugState.Off, DebugState.NeedsPermission, DebugState.DeveloperOptionsOff -> ""
         }
+        stateDetail.visibility = if (stateDetail.text.isEmpty()) View.GONE else View.VISIBLE
         stateDetail.typeface = if (endpoint != null) Typeface.MONOSPACE else Typeface.DEFAULT
         val canControl = canWrite && !state.needsSetup && state != DebugState.Reconnecting
         toggleButton.isEnabled = canControl
@@ -198,6 +198,6 @@ class MainActivity : AppCompatActivity() {
         val requested = manager.isRequestPinAppWidgetSupported && runCatching {
             manager.requestPinAppWidget(ComponentName(this, DebugWidgetProvider::class.java), null, null)
         }.getOrDefault(false)
-        addStatus.setText(if (requested) R.string.add_widget_sent else R.string.add_widget_manual)
+        if (requested) addStatus.text = "" else addStatus.setText(R.string.add_widget_manual)
     }
 }
