@@ -14,8 +14,8 @@ settings:
     ENABLE_APP_SANDBOX: NO
     ENABLE_HARDENED_RUNTIME: NO
     PRODUCT_BUNDLE_IDENTIFIER: com.monroestone.connectandroid
-    MARKETING_VERSION: '0.1.0'
-    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '0.2.0'
+    CURRENT_PROJECT_VERSION: '2'
   configs:
     Release:
       CODE_SIGN_IDENTITY: Developer ID Application
@@ -43,6 +43,8 @@ targets:
       path: Configuration/Info.plist
       properties:
         CFBundleDisplayName: Connect Android
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: '14.0'
         NSHighResolutionCapable: true
         NSLocalNetworkUsageDescription: Discover and connect to your Android phone for wireless debugging.
