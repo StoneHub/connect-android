@@ -18,7 +18,7 @@ class DebugStateTest {
 
     @Test
     fun shouldShowOn_evenWithoutPermission_whenTurnedOnInSettings() {
-        val endpoint = Endpoint("100.118.229.7", 40763)
+        val endpoint = Endpoint("100.64.0.7", 40763)
         assertEquals(
             DebugState.On(endpoint),
             DebugState.from(canWriteSecureSettings = false, developerOptionsOn = true, wirelessDebuggingOn = true, endpoint = endpoint),
@@ -70,7 +70,7 @@ class DebugStateTest {
 
     @Test
     fun shouldShowReconnecting_throughBothHalvesOfTheCycle() {
-        assertEquals(DebugState.Reconnecting, on(endpoint = Endpoint("192.168.50.244", 45187), reconnecting = true))
+        assertEquals(DebugState.Reconnecting, on(endpoint = Endpoint("192.168.7.244", 45187), reconnecting = true))
         assertEquals(
             DebugState.Reconnecting,
             DebugState.from(
@@ -85,29 +85,29 @@ class DebugStateTest {
 
     @Test
     fun shouldBuildConnectCommand() {
-        assertEquals("adb connect 192.168.50.239:37001", Endpoint("192.168.50.239", 37001).connectCommand)
+        assertEquals("adb connect 192.168.7.239:37001", Endpoint("192.168.7.239", 37001).connectCommand)
     }
 
     @Test
     fun shouldPreferTailscaleAddress_overWifi() {
         assertEquals(
-            Endpoint("100.118.229.7", 41000),
-            EndpointChooser.choose(listOf("192.168.50.239", "100.118.229.7"), 41000),
+            Endpoint("100.64.0.7", 41000),
+            EndpointChooser.choose(listOf("192.168.7.239", "100.64.0.7"), 41000),
         )
     }
 
     @Test
     fun shouldFallBackToPrivateLan_whenNoTailscale() {
         assertEquals(
-            Endpoint("192.168.50.239", 41000),
-            EndpointChooser.choose(listOf("192.0.0.4", "192.168.50.239"), 41000),
+            Endpoint("192.168.7.239", 41000),
+            EndpointChooser.choose(listOf("192.0.0.4", "192.168.7.239"), 41000),
         )
     }
 
     @Test
     fun shouldReturnNull_whenPortMissingOrInvalid() {
-        assertNull(EndpointChooser.choose(listOf("192.168.50.239"), null))
-        assertNull(EndpointChooser.choose(listOf("192.168.50.239"), 0))
+        assertNull(EndpointChooser.choose(listOf("192.168.7.239"), null))
+        assertNull(EndpointChooser.choose(listOf("192.168.7.239"), 0))
         assertNull(EndpointChooser.choose(emptyList(), 41000))
     }
 
