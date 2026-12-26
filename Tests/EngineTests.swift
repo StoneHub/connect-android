@@ -10,7 +10,7 @@ import Foundation
         // 1. Transport inventory parsing & metadata extraction.
         let rows = PairingEngine.deviceRows("""
         List of devices attached
-        adb-R5CY74DR4DN-zZHLlm._adb-tls-connect._tcp device product:b7suew model:SM_F766U1 device:b7s transport_id:2
+        adb-TESTSERIAL2-gHiJkL._adb-tls-connect._tcp device product:b7suew model:SM_F766U1 device:b7s transport_id:2
         other unauthorized
         stale offline
         usb12345 device usb:1-1 model:Pixel_6a transport_id:3
@@ -18,9 +18,9 @@ import Foundation
         precondition(rows.count == 4, "Transport inventory must retain unready transports")
         precondition(rows[0].model == "SM F766U1")
         precondition(rows[3].isUSB && rows[3].model == "Pixel 6a")
-        precondition(PairingEngine.mdnsServiceName(fromSerial: rows[0].serial) == "adb-R5CY74DR4DN-zZHLlm")
-        precondition(PairingEngine.hardwareSerial(fromMdnsName: "adb-R5CY74DR4DN-zZHLlm") == "R5CY74DR4DN")
-        precondition(PairingEngine.hardwareSerial(fromMdnsName: "adb-RFGL7122PBK-kMJolz") == "RFGL7122PBK")
+        precondition(PairingEngine.mdnsServiceName(fromSerial: rows[0].serial) == "adb-TESTSERIAL2-gHiJkL")
+        precondition(PairingEngine.hardwareSerial(fromMdnsName: "adb-TESTSERIAL2-gHiJkL") == "TESTSERIAL2")
+        precondition(PairingEngine.hardwareSerial(fromMdnsName: "adb-TESTSERIAL1-aBcDeF") == "TESTSERIAL1")
 
         // 2. Service parsing & port isolation.
         let services = PairingEngine.parseServices("""
@@ -35,21 +35,21 @@ import Foundation
 
         // 3. Multi-source deduplication by stable identity (not display name), emulator exclusion, USB+Wi-Fi independence, stale Tailscale IP suppression.
         let knownFold = PairingEngine.KnownDevice(
-            id: "RFGL7122PBK",
-            displayName: "MONROE's Z Fold8 Ultra",
+            id: "TESTSERIAL1",
+            displayName: "Test Z Fold",
             model: "SM-F976U",
-            hardwareSerial: "RFGL7122PBK",
-            mdnsServiceName: "adb-RFGL7122PBK-kMJolz",
-            tailnetIP: "100.118.229.7",
-            tailnetName: "MONROE's Z Fold8 Ultra",
-            lastEndpoint: "192.168.50.46:42673",
+            hardwareSerial: "TESTSERIAL1",
+            mdnsServiceName: "adb-TESTSERIAL1-aBcDeF",
+            tailnetIP: "100.64.0.7",
+            tailnetName: "Test Z Fold",
+            lastEndpoint: "192.168.7.46:42673",
             autoConnect: true,
             lastConnectedAt: nil
         )
         let reconciled = PairingEngine.reconcileDevices(
             rows: [
                 PairingEngine.DeviceRow(
-                    serial: "adb-RFGL7122PBK-kMJolz._adb-tls-connect._tcp",
+                    serial: "adb-TESTSERIAL1-aBcDeF._adb-tls-connect._tcp",
                     state: "device",
                     model: "SM F976U",
                     product: nil,
@@ -68,19 +68,19 @@ import Foundation
                 )
             ],
             services: [
-                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46"),
-                .init(name: "adb-R5CY74DR4DN-zZHLlm", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.182:43627", host: "192.168.50.182")
+                .init(name: "adb-TESTSERIAL1-aBcDeF", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.46:42673", host: "192.168.7.46"),
+                .init(name: "adb-TESTSERIAL2-gHiJkL", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.182:43627", host: "192.168.7.182")
             ],
             tailnetPeers: [
-                .init(name: "MONROE's Z Fold8 Ultra", address: "100.118.229.7"),
-                .init(name: "Pixel 6a", address: "100.102.124.43")
+                .init(name: "Test Z Fold", address: "100.64.0.7"),
+                .init(name: "Pixel 6a", address: "100.64.0.43")
             ],
             knownDevices: [knownFold],
             verifiedIdentities: [
-                "adb-RFGL7122PBK-kMJolz._adb-tls-connect._tcp": .init(
-                    displayName: "MONROE's Z Fold8 Ultra",
+                "adb-TESTSERIAL1-aBcDeF._adb-tls-connect._tcp": .init(
+                    displayName: "Test Z Fold",
                     model: "SM-F976U",
-                    hardwareSerial: "RFGL7122PBK"
+                    hardwareSerial: "TESTSERIAL1"
                 )
             ],
             busyStates: [:],
@@ -88,15 +88,15 @@ import Foundation
             rowErrors: [:]
         )
         precondition(reconciled.count == 3, "Fold8 (deduped via stable hardwareSerial + tailnetIP), Pixel 6a (Tailscale), and Flip7 (mDNS) must be 3 devices, excluding emulator")
-        precondition(reconciled[0].displayName == "MONROE's Z Fold8 Ultra" && reconciled[0].isConnected && reconciled[0].endpoint == "192.168.50.46:42673" && reconciled[0].tailnetIP == "100.118.229.7")
+        precondition(reconciled[0].displayName == "Test Z Fold" && reconciled[0].isConnected && reconciled[0].endpoint == "192.168.7.46:42673" && reconciled[0].tailnetIP == "100.64.0.7")
         precondition(reconciled[1].displayName == "Pixel 6a" && reconciled[1].transport == .tailscale && reconciled[1].isKnown)
-        precondition(reconciled[2].mdnsServiceName == "adb-R5CY74DR4DN-zZHLlm" && !reconciled[2].isKnown)
+        precondition(reconciled[2].mdnsServiceName == "adb-TESTSERIAL2-gHiJkL" && !reconciled[2].isKnown)
 
         // 3b. F1 regression: a different phone reusing a starred phone's endpoint must NOT inherit its ID or star.
         let reusedEndpoint = PairingEngine.reconcileDevices(
             rows: [],
             services: [
-                .init(name: "adb-OTHER999-zzz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+                .init(name: "adb-OTHER999-zzz", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.46:42673", host: "192.168.7.46")
             ],
             tailnetPeers: [],
             knownDevices: [knownFold],
@@ -110,12 +110,12 @@ import Foundation
 
         // 3c. F2 regression: two Tailscale peers with identical HostName stay separate and never share a star.
         let knownPixelOne = PairingEngine.KnownDevice(
-            id: "tailnet:100.102.124.1",
+            id: "tailnet:100.64.0.21",
             displayName: "Pixel 6a",
             model: "Pixel 6a",
             hardwareSerial: nil,
             mdnsServiceName: nil,
-            tailnetIP: "100.102.124.1",
+            tailnetIP: "100.64.0.21",
             tailnetName: "Pixel 6a",
             lastEndpoint: nil,
             autoConnect: true,
@@ -125,8 +125,8 @@ import Foundation
             rows: [],
             services: [],
             tailnetPeers: [
-                .init(name: "Pixel 6a", address: "100.102.124.1"),
-                .init(name: "Pixel 6a", address: "100.102.124.2")
+                .init(name: "Pixel 6a", address: "100.64.0.21"),
+                .init(name: "Pixel 6a", address: "100.64.0.22")
             ],
             knownDevices: [knownPixelOne],
             verifiedIdentities: [:],
@@ -136,13 +136,13 @@ import Foundation
         )
         precondition(sameNamePeers.count == 2, "Two Tailscale peers with the same display name must never collapse into one row")
         precondition(sameNamePeers.filter(\.autoConnect).count == 1, "Only the starred peer IP may inherit auto-connect")
-        precondition(sameNamePeers.first { $0.tailnetIP == "100.102.124.2" }?.autoConnect == false)
+        precondition(sameNamePeers.first { $0.tailnetIP == "100.64.0.22" }?.autoConnect == false)
 
         // 3d. F3 regression: LAN device must NOT retain saved tailnetIP when tailnetPeers is empty.
         let noTailnet = PairingEngine.reconcileDevices(
             rows: [],
             services: [
-                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+                .init(name: "adb-TESTSERIAL1-aBcDeF", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.46:42673", host: "192.168.7.46")
             ],
             tailnetPeers: [],
             knownDevices: [knownFold],
@@ -157,7 +157,7 @@ import Foundation
         let usbAndWifi = PairingEngine.reconcileDevices(
             rows: [
                 PairingEngine.DeviceRow(
-                    serial: "RFGL7122PBK",
+                    serial: "TESTSERIAL1",
                     state: "device",
                     model: "SM F976U",
                     product: nil,
@@ -167,12 +167,12 @@ import Foundation
                 )
             ],
             services: [
-                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+                .init(name: "adb-TESTSERIAL1-aBcDeF", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.46:42673", host: "192.168.7.46")
             ],
             tailnetPeers: [],
             knownDevices: [knownFold],
             verifiedIdentities: [
-                "RFGL7122PBK": .init(displayName: "MONROE's Z Fold8 Ultra", model: "SM-F976U", hardwareSerial: "RFGL7122PBK")
+                "TESTSERIAL1": .init(displayName: "Test Z Fold", model: "SM-F976U", hardwareSerial: "TESTSERIAL1")
             ],
             busyStates: [:],
             companionStates: [:],
@@ -186,10 +186,10 @@ import Foundation
 
         // 3f. Round 3 F3 regression: merging previously USB-identified record + starred Tailscale record preserves the star and collapses duplicates.
         let usbKnown = PairingEngine.KnownDevice(
-            id: "RFGL7122PBK",
-            displayName: "MONROE's Z Fold8 Ultra",
+            id: "TESTSERIAL1",
+            displayName: "Test Z Fold",
             model: "SM-F976U",
-            hardwareSerial: "RFGL7122PBK",
+            hardwareSerial: "TESTSERIAL1",
             mdnsServiceName: nil,
             tailnetIP: nil,
             tailnetName: nil,
@@ -198,37 +198,37 @@ import Foundation
             lastConnectedAt: nil
         )
         let starredTailnetKnown = PairingEngine.KnownDevice(
-            id: "tailnet:100.118.229.7",
-            displayName: "MONROE's Z Fold8 Ultra",
+            id: "tailnet:100.64.0.7",
+            displayName: "Test Z Fold",
             model: nil,
             hardwareSerial: nil,
             mdnsServiceName: nil,
-            tailnetIP: "100.118.229.7",
-            tailnetName: "MONROE's Z Fold8 Ultra",
+            tailnetIP: "100.64.0.7",
+            tailnetName: "Test Z Fold",
             lastEndpoint: nil,
             autoConnect: true,
             lastConnectedAt: nil
         )
         let mergedKnown = PairingEngine.mergingKnownDevices(
             [usbKnown, starredTailnetKnown],
-            id: "RFGL7122PBK",
-            displayName: "MONROE's Z Fold8 Ultra",
+            id: "TESTSERIAL1",
+            displayName: "Test Z Fold",
             model: "SM-F976U",
-            hardwareSerial: "RFGL7122PBK",
+            hardwareSerial: "TESTSERIAL1",
             mdnsServiceName: nil,
-            tailnetIP: "100.118.229.7",
-            tailnetName: "MONROE's Z Fold8 Ultra",
-            lastEndpoint: "100.118.229.7:41234",
+            tailnetIP: "100.64.0.7",
+            tailnetName: "Test Z Fold",
+            lastEndpoint: "100.64.0.7:41234",
             autoConnectOverride: nil,
             connectedNow: true
         )
-        precondition(mergedKnown.count == 1 && mergedKnown[0].id == "RFGL7122PBK" && mergedKnown[0].autoConnect && mergedKnown[0].tailnetIP == "100.118.229.7", "Merging USB and starred Tailscale records must preserve explicit star and deduplicate")
+        precondition(mergedKnown.count == 1 && mergedKnown[0].id == "TESTSERIAL1" && mergedKnown[0].autoConnect && mergedKnown[0].tailnetIP == "100.64.0.7", "Merging USB and starred Tailscale records must preserve explicit star and deduplicate")
 
         // 3g. Round 3 F7 regression: offline mDNS transport with fresh matching mDNS service becomes reconnectable (.available).
         let offlineReconciled = PairingEngine.reconcileDevices(
             rows: [
                 PairingEngine.DeviceRow(
-                    serial: "adb-RFGL7122PBK-kMJolz._adb-tls-connect._tcp",
+                    serial: "adb-TESTSERIAL1-aBcDeF._adb-tls-connect._tcp",
                     state: "offline",
                     model: "SM F976U",
                     product: nil,
@@ -238,7 +238,7 @@ import Foundation
                 )
             ],
             services: [
-                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:49999", host: "192.168.50.46")
+                .init(name: "adb-TESTSERIAL1-aBcDeF", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.46:49999", host: "192.168.7.46")
             ],
             tailnetPeers: [],
             knownDevices: [knownFold],
@@ -247,16 +247,16 @@ import Foundation
             companionStates: [:],
             rowErrors: [:]
         )
-        precondition(offlineReconciled.count == 1 && offlineReconciled[0].state == .available && offlineReconciled[0].endpoint == "192.168.50.46:49999", "Fresh mDNS service must promote stale offline mDNS row to reconnectable")
+        precondition(offlineReconciled.count == 1 && offlineReconciled[0].state == .available && offlineReconciled[0].endpoint == "192.168.7.46:49999", "Fresh mDNS service must promote stale offline mDNS row to reconnectable")
 
         // 3h. Round 4 F8 + F9 regressions:
         // (a) Offline Tailscale row with live eligible peer promotes to .available.
         let offlineTailscale = PairingEngine.reconcileDevices(
             rows: [
-                PairingEngine.DeviceRow(serial: "100.118.229.7:41234", state: "offline", model: "SM F976U", product: nil, device: nil, transportID: "5", isUSB: false)
+                PairingEngine.DeviceRow(serial: "100.64.0.7:41234", state: "offline", model: "SM F976U", product: nil, device: nil, transportID: "5", isUSB: false)
             ],
             services: [],
-            tailnetPeers: [.init(name: "MONROE's Z Fold8 Ultra", address: "100.118.229.7")],
+            tailnetPeers: [.init(name: "Test Z Fold", address: "100.64.0.7")],
             knownDevices: [knownFold],
             verifiedIdentities: [:],
             busyStates: [:],
@@ -268,21 +268,21 @@ import Foundation
         // (b) Connected Tailscale row must NOT have its active endpoint overwritten by a matching LAN mDNS service.
         let connectedTailscale = PairingEngine.reconcileDevices(
             rows: [
-                PairingEngine.DeviceRow(serial: "100.118.229.7:41234", state: "device", model: "SM F976U", product: nil, device: nil, transportID: "6", isUSB: false)
+                PairingEngine.DeviceRow(serial: "100.64.0.7:41234", state: "device", model: "SM F976U", product: nil, device: nil, transportID: "6", isUSB: false)
             ],
             services: [
-                .init(name: "adb-RFGL7122PBK-kMJolz", type: "_adb-tls-connect._tcp", endpoint: "192.168.50.46:42673", host: "192.168.50.46")
+                .init(name: "adb-TESTSERIAL1-aBcDeF", type: "_adb-tls-connect._tcp", endpoint: "192.168.7.46:42673", host: "192.168.7.46")
             ],
-            tailnetPeers: [.init(name: "MONROE's Z Fold8 Ultra", address: "100.118.229.7")],
+            tailnetPeers: [.init(name: "Test Z Fold", address: "100.64.0.7")],
             knownDevices: [knownFold],
             verifiedIdentities: [
-                "100.118.229.7:41234": .init(displayName: "MONROE's Z Fold8 Ultra", model: "SM-F976U", hardwareSerial: "RFGL7122PBK")
+                "100.64.0.7:41234": .init(displayName: "Test Z Fold", model: "SM-F976U", hardwareSerial: "TESTSERIAL1")
             ],
             busyStates: [:],
             companionStates: [:],
             rowErrors: [:]
         )
-        precondition(connectedTailscale.count == 1 && connectedTailscale[0].transport == .tailscale && connectedTailscale[0].endpoint == "100.118.229.7:41234", "Connected Tailscale endpoint must not be overwritten by LAN mDNS discovery")
+        precondition(connectedTailscale.count == 1 && connectedTailscale[0].transport == .tailscale && connectedTailscale[0].endpoint == "100.64.0.7:41234", "Connected Tailscale endpoint must not be overwritten by LAN mDNS discovery")
 
         // 3i. Round 5 F6 regression: endpoint-only offline row without stable identity must not expose auto-connect toggle.
         let endpointOnlyOffline = PairingEngine.reconcileDevices(
@@ -343,7 +343,7 @@ import Foundation
           '-s 192.168.1.2:38222 get-state') echo device;;
           '-s 192.168.1.2:38222 shell getprop ro.product.model') echo SM-F976U;;
           '-s 192.168.1.2:38222 shell settings get global device_name') echo "Monroe's Fold";;
-          '-s 192.168.1.2:38222 shell getprop ro.serialno') echo RFGL7122PBK;;
+          '-s 192.168.1.2:38222 shell getprop ro.serialno') echo TESTSERIAL1;;
           '-s 192.168.1.2:38222 shell pm list packages com.monroestone.connectandroid') echo '';;
           *) exit 7;;
         esac
@@ -439,7 +439,7 @@ import Foundation
             ;;
           '-s 192.168.1.42:38222 get-state') echo device;;
           '-s 192.168.1.42:38222 shell getprop ro.product.model') echo SM-F976U;;
-          '-s 192.168.1.42:38222 shell settings get global device_name') echo "MONROE's Z Fold8 Ultra";;
+          '-s 192.168.1.42:38222 shell settings get global device_name') echo "Test Z Fold";;
           '-s 192.168.1.42:38222 shell getprop ro.serialno') echo FOLD222;;
           '-s 192.168.1.42:38222 shell pm list packages com.monroestone.connectandroid')
             if test -f '\(companionInstalledFile.path)'; then
@@ -481,7 +481,7 @@ import Foundation
         let foldID = picker.availableDevices.first { $0.endpoint == "192.168.1.42:38222" }!.id
         picker.connect(deviceID: foldID)
         try await wait { picker.connectedDevices.count == 1 && picker.connectedDevices[0].companion == .notInstalled }
-        precondition(picker.connectedDevices[0].displayName == "MONROE's Z Fold8 Ultra")
+        precondition(picker.connectedDevices[0].displayName == "Test Z Fold")
         precondition(picker.availableDevices.count == 1)
 
         // F6 regression: install companion while connected -> manual refresh re-checks and surfaces needsGrant -> grant succeeds.
@@ -501,7 +501,7 @@ import Foundation
         let connectedFlip = picker.connectedDevices.first { $0.endpoint == "192.168.1.55:41200" }!
         picker.disconnect(deviceID: connectedFlip.id)
         try await wait { picker.connectedDevices.count == 1 && picker.availableDevices.count == 1 }
-        precondition(picker.connectedDevices[0].displayName == "MONROE's Z Fold8 Ultra")
+        precondition(picker.connectedDevices[0].displayName == "Test Z Fold")
         precondition(picker.availableDevices[0].displayName == "Gina's Z Flip7", "Known name persists after disconnect")
         precondition(callLines().contains("disconnect 192.168.1.55:41200"))
 
@@ -522,7 +522,7 @@ import Foundation
         let beforeDelayedRefresh = relaunched.refreshCount
         relaunched.refresh()
         try await wait { relaunched.refreshCount > beforeDelayedRefresh && relaunched.connectedDevices.count == 1 }
-        precondition(relaunched.connectedDevices[0].displayName == "MONROE's Z Fold8 Ultra")
+        precondition(relaunched.connectedDevices[0].displayName == "Test Z Fold")
         precondition(relaunched.availableDevices.count == 1 && relaunched.availableDevices[0].displayName == "Gina's Z Flip7")
         precondition(!callLines().contains("connect 192.168.1.55:41200"), "Unstarred phone must never auto-connect on relaunch")
 
@@ -572,7 +572,7 @@ import Foundation
             ;;
           '-s '*get-state) echo device;;
           '-s '*'shell getprop ro.product.model') echo SM-F976U;;
-          '-s '*'shell settings get global device_name') echo "MONROE's Z Fold8 Ultra";;
+          '-s '*'shell settings get global device_name') echo "Test Z Fold";;
           '-s '*'shell getprop ro.serialno') echo FOLD222;;
           '-s '*'shell pm list packages com.monroestone.connectandroid') echo '';;
           *) exit 9;;
@@ -664,7 +664,7 @@ import Foundation
           'mdns services') echo 'List of discovered mdns services';;
           '-s '*get-state|'-t '*get-state) echo device;;
           '-s '*'shell getprop ro.product.model'|'-t '*'shell getprop ro.product.model') echo SM-F976U;;
-          '-s '*'shell settings get global device_name'|'-t '*'shell settings get global device_name') echo "MONROE's Z Fold8 Ultra";;
+          '-s '*'shell settings get global device_name'|'-t '*'shell settings get global device_name') echo "Test Z Fold";;
           '-s '*'shell getprop ro.serialno'|'-t '*'shell getprop ro.serialno') echo FOLD222;;
           '-s '*'shell pm list packages com.monroestone.connectandroid'|'-t '*'shell pm list packages com.monroestone.connectandroid') echo 'package:com.monroestone.connectandroid';;
           '-s '*'shell dumpsys package com.monroestone.connectandroid'|'-t '*'shell dumpsys package com.monroestone.connectandroid')
@@ -873,8 +873,8 @@ import Foundation
         precondition(!PairingEngine.hasSecureSettingsGrant("  android.permission.WRITE_SECURE_SETTINGS: granted=false\n"))
 
         // 11. Tailnet peers: only my own online Android devices, IPv4 address.
-        let status = #"{"Self":{"UserID":1},"Peer":{"a":{"HostName":"fold","OS":"android","Online":true,"UserID":1,"TailscaleIPs":["100.118.229.7","fd7a::1"]},"b":{"HostName":"friend","OS":"android","Online":true,"UserID":2,"TailscaleIPs":["100.67.0.1"]},"c":{"HostName":"pixel","OS":"android","Online":false,"UserID":1,"TailscaleIPs":["100.102.0.1"]},"d":{"HostName":"server","OS":"linux","Online":true,"UserID":1,"TailscaleIPs":["100.108.0.1"]}}}"#
-        precondition(PairingEngine.ownAndroidPeers(fromTailscaleStatus: Data(status.utf8)) == [.init(name: "fold", address: "100.118.229.7")])
+        let status = #"{"Self":{"UserID":1},"Peer":{"a":{"HostName":"fold","OS":"android","Online":true,"UserID":1,"TailscaleIPs":["100.64.0.7","fd7a::1"]},"b":{"HostName":"friend","OS":"android","Online":true,"UserID":2,"TailscaleIPs":["100.67.0.1"]},"c":{"HostName":"pixel","OS":"android","Online":false,"UserID":1,"TailscaleIPs":["100.102.0.1"]},"d":{"HostName":"server","OS":"linux","Online":true,"UserID":1,"TailscaleIPs":["100.108.0.1"]}}}"#
+        precondition(PairingEngine.ownAndroidPeers(fromTailscaleStatus: Data(status.utf8)) == [.init(name: "fold", address: "100.64.0.7")])
         precondition(PairingEngine.ownAndroidPeers(fromTailscaleStatus: Data("not json".utf8)).isEmpty)
 
         // 12. Port scan finds a real local listener and nothing else in a small range.
