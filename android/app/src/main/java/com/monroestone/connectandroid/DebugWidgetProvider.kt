@@ -6,6 +6,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
@@ -19,23 +21,38 @@ class DebugWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onDisabled(context: Context) {
+        WidgetWifiRefresh.cancel(context)
         if (!KeepAlive.isOn(context)) AdbSettingWatcher.cancel(context)
     }
 
     companion object {
-        fun updateAll(context: Context) {
-            val ids = Surfaces.widgetIds(context)
-            if (ids.isEmpty()) return
-            val manager = AppWidgetManager.getInstance(context)
-            render(context, manager, ids)
-            val debugging = WirelessDebugging(context)
-            if (debugging.isOn() && !Reconnect.inProgress && PortFinder(context).cachedEndpoint() == null) {
-                PortFinder(context).findAsync { render(context, manager, ids) }
+        fun updateAll(context: Context, verifyPort: Boolean = false, onDone: () -> Unit = {}) {
+            val app = context.applicationContext
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                Handler(Looper.getMainLooper()).post { updateAll(app, verifyPort, onDone) }
+                return
+            }
+            val ids = Surfaces.widgetIds(app)
+            if (ids.isEmpty()) return onDone()
+            val manager = AppWidgetManager.getInstance(app)
+            if (render(app, manager, ids, verifyPort) != WidgetFollowup.FIND_PORT) return onDone()
+            PortFinder(app).findAsync {
+                try {
+                    val currentIds = Surfaces.widgetIds(app)
+                    if (currentIds.isNotEmpty()) render(app, manager, currentIds)
+                } finally {
+                    onDone()
+                }
             }
         }
 
-        private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
-            val state = WirelessDebugging(context).state()
+        private fun render(
+            context: Context,
+            manager: AppWidgetManager,
+            ids: IntArray,
+            verifyPort: Boolean = false,
+        ): WidgetFollowup {
+            val state = WirelessDebugging(context).state().forWidget(verifyPort)
             val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 // Two cells only fit the reconnect button; the tile and the app still turn debugging off.
                 RemoteViews(
@@ -48,6 +65,14 @@ class DebugWidgetProvider : AppWidgetProvider() {
                 build(context, state, roomForOff = true)
             }
             manager.updateAppWidget(ids, views)
+
+            val followup = state.widgetFollowup()
+            if (followup == WidgetFollowup.WAIT_FOR_WIFI) {
+                WidgetWifiRefresh.arm(context)
+            } else {
+                WidgetWifiRefresh.cancel(context)
+            }
+            return followup
         }
 
         private fun build(context: Context, state: DebugState, roomForOff: Boolean): RemoteViews {
@@ -132,4 +157,19 @@ class DebugWidgetProvider : AppWidgetProvider() {
 
         private const val FULL_WIDTH_DP = 180f
     }
+}
+
+internal enum class WidgetFollowup {
+    NONE, WAIT_FOR_WIFI, FIND_PORT,
+}
+
+// An address from the previous network isn't ready to use until the lookup confirms it.
+internal fun DebugState.forWidget(verifyPort: Boolean): DebugState =
+    if (verifyPort && (this is DebugState.On || this == DebugState.NotAnswering)) DebugState.On(null) else this
+
+internal fun DebugState.widgetFollowup(): WidgetFollowup = when (this) {
+    DebugState.WaitingForWifi -> WidgetFollowup.WAIT_FOR_WIFI
+    DebugState.NotAnswering -> WidgetFollowup.FIND_PORT
+    is DebugState.On -> if (endpoint == null) WidgetFollowup.FIND_PORT else WidgetFollowup.NONE
+    else -> WidgetFollowup.NONE
 }

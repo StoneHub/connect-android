@@ -106,7 +106,9 @@ class PortFinder(context: Context) {
             // Resolve one at a time: NsdManager rejects overlapping resolves on older releases.
             while (true) {
                 val left = deadline - SystemClock.elapsedRealtime()
-                val candidate = found.poll(maxOf(left, 0), TimeUnit.MILLISECONDS) ?: return null
+                // A stale record can be queued again below. Even a nonempty queue must time out.
+                if (left <= 0) return null
+                val candidate = found.poll(left, TimeUnit.MILLISECONDS) ?: return null
                 val resolved = resolve(nsd, candidate)
                 @Suppress("DEPRECATION")
                 val host = resolved?.host?.hostAddress?.substringBefore('%')
