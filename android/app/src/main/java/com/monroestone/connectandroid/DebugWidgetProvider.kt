@@ -52,7 +52,7 @@ class DebugWidgetProvider : AppWidgetProvider() {
             ids: IntArray,
             verifyPort: Boolean = false,
         ): WidgetFollowup {
-            val state = WirelessDebugging(context).state()
+            val state = WirelessDebugging(context).state().forWidget(verifyPort)
             val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 // Two cells only fit the reconnect button; the tile and the app still turn debugging off.
                 RemoteViews(
@@ -66,7 +66,7 @@ class DebugWidgetProvider : AppWidgetProvider() {
             }
             manager.updateAppWidget(ids, views)
 
-            val followup = state.widgetFollowup(verifyPort)
+            val followup = state.widgetFollowup()
             if (followup == WidgetFollowup.WAIT_FOR_WIFI) {
                 WidgetWifiRefresh.arm(context)
             } else {
@@ -163,9 +163,13 @@ internal enum class WidgetFollowup {
     NONE, WAIT_FOR_WIFI, FIND_PORT,
 }
 
-internal fun DebugState.widgetFollowup(verifyPort: Boolean = false): WidgetFollowup = when (this) {
+// An address from the previous network isn't ready to use until the lookup confirms it.
+internal fun DebugState.forWidget(verifyPort: Boolean): DebugState =
+    if (verifyPort && (this is DebugState.On || this == DebugState.NotAnswering)) DebugState.On(null) else this
+
+internal fun DebugState.widgetFollowup(): WidgetFollowup = when (this) {
     DebugState.WaitingForWifi -> WidgetFollowup.WAIT_FOR_WIFI
     DebugState.NotAnswering -> WidgetFollowup.FIND_PORT
-    is DebugState.On -> if (verifyPort || endpoint == null) WidgetFollowup.FIND_PORT else WidgetFollowup.NONE
+    is DebugState.On -> if (endpoint == null) WidgetFollowup.FIND_PORT else WidgetFollowup.NONE
     else -> WidgetFollowup.NONE
 }

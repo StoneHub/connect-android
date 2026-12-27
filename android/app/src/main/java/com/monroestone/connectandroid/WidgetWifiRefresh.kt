@@ -23,10 +23,20 @@ class WidgetWifiRefresh : BroadcastReceiver() {
         cancel(app)
         if (Surfaces.widgetIds(app).isEmpty()) return
 
-        val pending = goAsync()
+        val main = Handler(Looper.getMainLooper())
+        var pending: PendingResult? = goAsync()
+        // Port discovery can queue behind a reconnect. Don't keep the broadcast open for it.
+        val finish = Runnable {
+            pending?.finish()
+            pending = null
+        }
+        main.postDelayed(finish, 8_000L)
         // Give adbd time to listen on the returned network before checking the port.
-        Handler(Looper.getMainLooper()).postDelayed({
-            DebugWidgetProvider.updateAll(app, verifyPort = true) { pending.finish() }
+        main.postDelayed({
+            DebugWidgetProvider.updateAll(app, verifyPort = true) {
+                main.removeCallbacks(finish)
+                finish.run()
+            }
         }, SETTLE_MS)
     }
 
