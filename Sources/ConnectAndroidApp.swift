@@ -1,9 +1,6 @@
 import SwiftUI
 import AppKit
 import CoreImage.CIFilterBuiltins
-#if DEBUG
-import DevFeedback
-#endif
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)?
@@ -41,9 +38,6 @@ struct ConnectAndroidApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            #if DEBUG
-            FeedbackCommands()
-            #endif
         }
     }
 }
@@ -67,7 +61,6 @@ struct ConnectionView: View {
             Divider()
             footer
         }
-        .tagged("connection.content", "Connection window content")
         .task {
             delegate.onTerminate = { [weak engine] in engine?.stop() }
             engine.start()
@@ -88,9 +81,6 @@ struct ConnectionView: View {
                 chooseADB()
             }, isPresented: $showingDetails)
         }
-        #if DEBUG
-        .feedbackOverlay(appID: "com.monroestone.connectandroid", screen: "connection")
-        #endif
     }
 
     private var header: some View {
@@ -99,12 +89,10 @@ struct ConnectionView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Connect Android")
                     .font(.title2.bold())
-                    .tagged("connection.title", "Window title")
                 Text(engine.summaryText)
                     .font(.callout)
                     .foregroundStyle(engine.adbError != nil ? Color.orange : Color.secondary)
                     .lineLimit(1)
-                    .tagged("connection.status", "Connection status")
             }
             Spacer(minLength: 8)
             Button {
@@ -118,7 +106,6 @@ struct ConnectionView: View {
             .buttonBorderShape(.circle)
             .disabled(engine.isPreparing || engine.isRefreshing)
             .accessibilityLabel("Refresh devices")
-            .tagged("connection.refresh", "Refresh devices")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
@@ -157,10 +144,8 @@ struct ConnectionView: View {
                     .padding(.horizontal, 28)
                 HStack(spacing: 10) {
                     Button("Choose ADB…", action: chooseADB)
-                        .tagged("connection.chooseadb", "Choose ADB executable")
                     Button("Retry") { engine.start() }
                         .buttonStyle(.borderedProminent)
-                        .tagged("connection.retry", "Retry connection")
                 }
                 Spacer()
             }
@@ -184,14 +169,12 @@ struct ConnectionView: View {
                     .accessibilityHidden(true)
                 Text(engine.isRefreshing ? "Scanning local network…" : "No wireless devices found")
                     .font(.headline)
-                    .tagged("connection.empty", "Empty device state")
                 Button {
                     openQRPairing()
                 } label: {
                     Label("Pair with QR", systemImage: "qrcode")
                 }
                 .buttonStyle(.borderedProminent)
-                .tagged("connection.empty.pairqr", "Pair with QR from empty state")
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -201,32 +184,28 @@ struct ConnectionView: View {
                     if !engine.connectedDevices.isEmpty {
                         deviceSection(
                             title: "CONNECTED",
-                            sectionKey: "connected",
                             devices: engine.connectedDevices
                         )
                     }
                     if !engine.availableDevices.isEmpty {
                         deviceSection(
                             title: "AVAILABLE",
-                            sectionKey: "available",
                             devices: engine.availableDevices
                         )
                     }
                 }
                 .padding(20)
             }
-            .feedbackViewport()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func deviceSection(title: String, sectionKey: String, devices: [PairingEngine.DiscoveredDevice]) -> some View {
+    private func deviceSection(title: String, devices: [PairingEngine.DiscoveredDevice]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
-                .tagged("connection.section.\(sectionKey)", "Device section heading")
 
             VStack(spacing: 0) {
                 ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
@@ -235,8 +214,6 @@ struct ConnectionView: View {
                     }
                     DeviceRowView(
                         device: device,
-                        sectionKey: sectionKey,
-                        index: index,
                         onConnect: { engine.connect(deviceID: device.id) },
                         onDisconnect: { engine.disconnect(deviceID: device.id) },
                         onToggleAutoConnect: { engine.toggleAutoConnect(deviceID: device.id) },
@@ -256,7 +233,6 @@ struct ConnectionView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             Button("Details") { showingDetails = true }
-                .tagged("connection.details", "Show connection details")
             Spacer()
             if engine.adbError == nil {
                 Button {
@@ -265,7 +241,6 @@ struct ConnectionView: View {
                     Label("Pair with QR", systemImage: "qrcode")
                 }
                 .disabled(engine.isPreparing)
-                .tagged("connection.pairqr", "Open QR pairing sheet")
             }
             Button("Done") {
                 engine.stop()
@@ -273,7 +248,6 @@ struct ConnectionView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .tagged("connection.done", "Close application")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -297,14 +271,10 @@ struct ConnectionView: View {
 
 private struct DeviceRowView: View {
     let device: PairingEngine.DiscoveredDevice
-    let sectionKey: String
-    let index: Int
     let onConnect: () -> Void
     let onDisconnect: () -> Void
     let onToggleAutoConnect: () -> Void
     let onAllowControls: () -> Void
-
-    private var tagPrefix: String { "connection.row.\(sectionKey).\(index)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -328,20 +298,17 @@ private struct DeviceRowView: View {
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .tagged("\(tagPrefix).name", "Device name")
                     Text(device.metadataLine)
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .tagged("\(tagPrefix).meta", "Device metadata")
                     if let error = device.errorMessage {
                         Text(error)
                             .font(.caption)
                             .foregroundStyle(.orange)
                             .lineLimit(2)
-                            .tagged("\(tagPrefix).error", "Device error")
                     }
                 }
 
@@ -355,7 +322,6 @@ private struct DeviceRowView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(device.autoConnect ? "Disable auto-connect" : "Auto-connect on launch")
-                    .tagged("\(tagPrefix).autoconnect", "Auto-connect toggle")
                 }
 
                 actionControl
@@ -370,7 +336,6 @@ private struct DeviceRowView: View {
                     .padding(.vertical, 9)
             }
         }
-        .tagged(tagPrefix, "Device row")
     }
 
     private var showsCompanionRow: Bool {
@@ -393,7 +358,6 @@ private struct DeviceRowView: View {
             Button("Disconnect", action: onDisconnect)
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .tagged("\(tagPrefix).disconnect", "Disconnect device")
         } else if device.isConnected {
             Text("Connected")
                 .font(.caption.weight(.medium))
@@ -404,12 +368,10 @@ private struct DeviceRowView: View {
                 Button("Connect", action: onConnect)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
-                    .tagged("\(tagPrefix).connect", "Connect device")
             } else {
                 Button("Connect", action: onConnect)
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
-                    .tagged("\(tagPrefix).connect", "Connect device")
             }
         }
     }
@@ -427,7 +389,6 @@ private struct DeviceRowView: View {
             .buttonStyle(.bordered)
             .tint(.accentColor)
             .controlSize(.small)
-            .tagged("connection.allowcontrols.\(index)", "Allow phone controls")
         case .granting:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
@@ -437,7 +398,6 @@ private struct DeviceRowView: View {
             Label("Phone controls allowed", systemImage: "checkmark.seal.fill")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.green)
-                .tagged("connection.controlsallowed.\(index)", "Phone controls allowed")
         case .notInstalled, .unknown:
             EmptyView()
         }
@@ -452,7 +412,6 @@ private struct QRPairingSheet: View {
         VStack(spacing: 16) {
             Text("Pair with QR")
                 .font(.title2.bold())
-                .tagged("connection.qr.title", "QR sheet title")
 
             Group {
                 if let payload = engine.qrPayload, engine.pairingPhase == .scanning, let qr = qrImage(payload) {
@@ -469,7 +428,6 @@ private struct QRPairingSheet: View {
                         )
                         .frame(width: 220, height: 220)
                         .accessibilityLabel("Android wireless debugging pairing QR code")
-                        .tagged("connection.qr", "Pairing QR code")
                 } else if engine.pairingPhase == .failed {
                     VStack(spacing: 12) {
                         Image(systemName: "wifi.exclamationmark")
@@ -494,7 +452,6 @@ private struct QRPairingSheet: View {
                     Text("Wireless debugging → Pair device with QR code")
                         .font(.callout)
                         .multilineTextAlignment(.center)
-                        .tagged("connection.instructions", "Scan instructions")
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(engine.pairingStatus.isEmpty ? "Waiting for scan…" : engine.pairingStatus)
@@ -511,14 +468,12 @@ private struct QRPairingSheet: View {
                 if engine.pairingPhase == .failed {
                     Button("Retry") { engine.startQRPairing() }
                         .buttonStyle(.borderedProminent)
-                        .tagged("connection.qr.retry", "Retry QR pairing")
                 }
                 Button("Cancel") {
                     engine.cancelQRPairing()
                     isPresented = false
                 }
                 .keyboardShortcut(.cancelAction)
-                .tagged("connection.qr.cancel", "Cancel QR pairing")
             }
         }
         .padding(22)
@@ -551,24 +506,12 @@ private struct DetailsSheet: View {
             }
             HStack {
                 Button("Choose ADB…", action: onChooseADB)
-                    .tagged("connection.details.chooseadb", "Choose ADB from details")
                 Spacer()
                 Button("Close") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
-                    .tagged("connection.details.close", "Close details sheet")
             }
         }
         .padding(24)
         .frame(width: 540, height: 360)
-    }
-}
-
-extension View {
-    @ViewBuilder func tagged(_ id: @autoclosure () -> String, _ label: @autoclosure () -> String) -> some View {
-        #if DEBUG
-        self.feedbackTarget(id(), label: label())
-        #else
-        self
-        #endif
     }
 }

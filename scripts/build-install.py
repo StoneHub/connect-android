@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the exact Xcode product, verify Release hygiene, install and launch it."""
+"""Build the exact Xcode product, install and launch it."""
 import argparse
 import hashlib
 import json
@@ -15,16 +15,6 @@ def run(args, **kwargs):
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-def release_gate(app, executable):
-    markers = [b'FeedbackStore', b'FeedbackPanel', b'FeedbackRecord', b'swiftui-dev-feedback',
-               b'connection.', b'Pick UI for Feedback', b'Feedback History', b'Save & pick next', b'FeedbackOverlay']
-    data = executable.read_bytes()
-    found = [m.decode() for m in markers if m in data]
-    artifacts = [str(p.relative_to(app)) for p in app.rglob('*') if 'DevFeedback' in p.name]
-    if found or artifacts:
-        raise RuntimeError(f'Release contamination: {found + artifacts}')
-    print('Release feedback exclusion: passed', flush=True)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -52,7 +42,6 @@ def main():
     if args.configuration == 'Release':
         if 'DEBUG' in setting.get('SWIFT_ACTIVE_COMPILATION_CONDITIONS', '').split():
             raise RuntimeError('DEBUG is enabled in Release')
-        release_gate(app, executable)
     run(['codesign', '--verify', '--deep', '--strict', app])
     if args.build_only:
         return

@@ -9,42 +9,19 @@
 /* Begin PBXBuildFile section */
 		31AB7253785F55AC78956896 /* PairingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADAEE818B7EE40114A1BC8E7 /* PairingEngine.swift */; };
 		5142F7D401275FEBFA438C90 /* AgentBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC1EE9E5AAA8AE51E08EC017 /* AgentBridge.swift */; };
-		66B03AB71747C20A64C96475 /* FeedbackCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 695C12116D7B6F95D2A6D30C /* FeedbackCompatibility.swift */; };
 		7B151B8FD16800D74CE28AC5 /* ConnectAndroidApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26AF3F8844F9F2CF3296B9C3 /* ConnectAndroidApp.swift */; };
 		A295A838E0BCFB9AADD91689 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5756F00052218CCC47AFF0A9 /* Assets.xcassets */; };
-		AC3672DA1FCC496D4F573AE0 /* DevFeedback in Frameworks */ = {isa = PBXBuildFile; productRef = D2B21CF99E597CFDAFB3285E /* DevFeedback */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		26AF3F8844F9F2CF3296B9C3 /* ConnectAndroidApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectAndroidApp.swift; sourceTree = "<group>"; };
 		35D127EF9D9FF4C6109D392C /* ConnectAndroid.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ConnectAndroid.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5756F00052218CCC47AFF0A9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		695C12116D7B6F95D2A6D30C /* FeedbackCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackCompatibility.swift; sourceTree = "<group>"; };
 		ADAEE818B7EE40114A1BC8E7 /* PairingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingEngine.swift; sourceTree = "<group>"; };
-		E0077A7A88D21962255E0E38 /* DevFeedback */ = {isa = PBXFileReference; lastKnownFileType = folder; name = DevFeedback; path = Vendor/DevFeedback; sourceTree = SOURCE_ROOT; };
 		EC1EE9E5AAA8AE51E08EC017 /* AgentBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentBridge.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
-/* Begin PBXFrameworksBuildPhase section */
-		6E7B39437E5858361A0D8C8D /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				AC3672DA1FCC496D4F573AE0 /* DevFeedback in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXFrameworksBuildPhase section */
-
 /* Begin PBXGroup section */
-		53744B1396C63F4E0368123B /* Packages */ = {
-			isa = PBXGroup;
-			children = (
-				E0077A7A88D21962255E0E38 /* DevFeedback */,
-			);
-			name = Packages;
-			sourceTree = "<group>";
-		};
 		6E5E6786F48C55F42BC620CC /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -66,7 +43,6 @@
 			children = (
 				EC1EE9E5AAA8AE51E08EC017 /* AgentBridge.swift */,
 				26AF3F8844F9F2CF3296B9C3 /* ConnectAndroidApp.swift */,
-				695C12116D7B6F95D2A6D30C /* FeedbackCompatibility.swift */,
 				ADAEE818B7EE40114A1BC8E7 /* PairingEngine.swift */,
 			);
 			path = Sources;
@@ -75,7 +51,6 @@
 		EFAF48668E8BD3751AD870C6 = {
 			isa = PBXGroup;
 			children = (
-				53744B1396C63F4E0368123B /* Packages */,
 				78206727E81A3FD189A7E408 /* Resources */,
 				B51391DE809B274AEC8E11B7 /* Sources */,
 				6E5E6786F48C55F42BC620CC /* Products */,
@@ -91,7 +66,6 @@
 			buildPhases = (
 				EBDE2AA85A2C00C252A7B2AC /* Sources */,
 				3240F779119AC4F2446FC395 /* Resources */,
-				6E7B39437E5858361A0D8C8D /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -99,7 +73,6 @@
 			);
 			name = ConnectAndroid;
 			packageProductDependencies = (
-				D2B21CF99E597CFDAFB3285E /* DevFeedback */,
 			);
 			productName = ConnectAndroid;
 			productReference = 35D127EF9D9FF4C6109D392C /* ConnectAndroid.app */;
@@ -128,9 +101,6 @@
 			);
 			mainGroup = EFAF48668E8BD3751AD870C6;
 			minimizedProjectReferenceProxies = 1;
-			packageReferences = (
-				CD85A4D10221F0D7597DE4AA /* XCLocalSwiftPackageReference "Vendor/DevFeedback" */,
-			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 6E5E6786F48C55F42BC620CC /* Products */;
 			projectDirPath = "";
@@ -159,7 +129,6 @@
 			files = (
 				5142F7D401275FEBFA438C90 /* AgentBridge.swift in Sources */,
 				7B151B8FD16800D74CE28AC5 /* ConnectAndroidApp.swift in Sources */,
-				66B03AB71747C20A64C96475 /* FeedbackCompatibility.swift in Sources */,
 				31AB7253785F55AC78956896 /* PairingEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -359,20 +328,6 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
-
-/* Begin XCLocalSwiftPackageReference section */
-		CD85A4D10221F0D7597DE4AA /* XCLocalSwiftPackageReference "Vendor/DevFeedback" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Vendor/DevFeedback;
-		};
-/* End XCLocalSwiftPackageReference section */
-
-/* Begin XCSwiftPackageProductDependency section */
-		D2B21CF99E597CFDAFB3285E /* DevFeedback */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = DevFeedback;
-		};
-/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 3966F22317B9D011ED950B54 /* Project object */;
 }

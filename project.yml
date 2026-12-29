@@ -2,9 +2,6 @@ name: ConnectAndroid
 options:
   deploymentTarget:
     macOS: '14.0'
-packages:
-  DevFeedback:
-    path: Vendor/DevFeedback
 settings:
   base:
     SWIFT_VERSION: '5.0'
@@ -32,8 +29,6 @@ targets:
     type: application
     platform: macOS
     sources: [Sources, Resources]
-    dependencies:
-      - package: DevFeedback
     settings:
       base:
         PRODUCT_NAME: Connect Android
