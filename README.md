@@ -1,5 +1,7 @@
 # Connect Android
 
+> **Connect Android is now part of [TailOps](https://github.com/StoneHub/tailops-monitor).** Pairing, connecting, starred phones, the coding-agent MCP mode, and the phone app's widget, tile and Stay connected all moved there. This repository gets no more updates; its releases stay available. TailOps for Mac has no download that opens on other people's Macs yet, so build it from source or keep the last Connect Android release. On the phone, install TailOps, allow phone controls, then uninstall Connect Android: they are separate apps, so nothing carries over by itself.
+
 An on-demand macOS utility for Android wireless debugging. Open the app from your Desktop, scan a QR code if pairing is needed, and close the window after connection. No menu-bar item, login item, or persistent app helper.
 
 ## Why I built it
