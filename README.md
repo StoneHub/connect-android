@@ -114,7 +114,7 @@ Android documents the protocol in [Architecture of ADB Wifi](https://android.goo
 
 ## Development
 
-Use Xcode and XcodeGen. See `scripts/` for build/install commands and `Vendor/` for the pinned development-only feedback dependency. Release packaging must exclude feedback UI and metadata. Development feedback does not add controls to the normal app layout.
+Use Xcode and XcodeGen. See `scripts/` for build/install commands.
 
 Public releases are signed with a Developer ID certificate. Notarization status is stated in each release's notes.
 
@@ -131,5 +131,3 @@ mkdir -p .build
 swiftc Sources/PairingEngine.swift Sources/AgentBridge.swift Tests/EngineTests.swift -parse-as-library -o .build/engine-tests
 .build/engine-tests
 ```
-
-Development dependency provenance: [Vendor/PROVENANCE.md](Vendor/PROVENANCE.md).
